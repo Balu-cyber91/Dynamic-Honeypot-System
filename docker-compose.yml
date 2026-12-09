@@ -1,0 +1,67 @@
+services:
+  cowrie:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.cowrie
+    container_name: qcowrie-honeypot
+    restart: unless-stopped
+    ports:
+      # Safe default: bind SSH honeypot strictly to localhost
+      - "127.0.0.1:2222:2222"
+    volumes:
+      - ./logs:/cowrie/cowrie-git/var/log/cowrie
+      - ./honeypot/honeyfs_overlay:/cowrie/cowrie-git/honeyfs
+    read_only: false
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - honeypot_net
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.app
+    container_name: qcowrie-backend
+    restart: unless-stopped
+    command: python -m backend.main --mode daemon --host 127.0.0.1 --port 2223
+    env_file:
+      - .env.example
+    volumes:
+      - ./logs:/app/logs
+      - ./storage:/app/storage
+      - ./honeypot/honeyfs_overlay:/app/honeypot/honeyfs_overlay
+      - ./reports:/app/reports
+    depends_on:
+      - cowrie
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - honeypot_net
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.app
+    container_name: qcowrie-dashboard
+    restart: unless-stopped
+    command: streamlit run dashboard/app.py --server.address 0.0.0.0 --server.port 8501 --server.headless true
+    ports:
+      - "127.0.0.1:8501:8501"
+    env_file:
+      - .env.example
+    volumes:
+      - ./storage:/app/storage
+      - ./logs:/app/logs
+      - ./reports:/app/reports
+      - ./qcowrie/models:/app/qcowrie/models
+      - ./ml_engine/models:/app/ml_engine/models
+    depends_on:
+      - backend
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - honeypot_net
+
+networks:
+  honeypot_net:
+    driver: bridge

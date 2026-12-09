@@ -1,0 +1,250 @@
+{
+  "labels": [
+    "Reconnaissance",
+    "Brute Force",
+    "Initial Access",
+    "Privilege Escalation",
+    "Tool Transfer",
+    "Malware Deployment",
+    "Persistence",
+    "Resource Hijacking",
+    "Data Exfiltration",
+    "Benign or Unknown Activity"
+  ],
+  "sample_count": 300,
+  "accuracy": 0.9567,
+  "precision_weighted": 0.9591,
+  "recall_weighted": 0.9567,
+  "f1_weighted": 0.9569,
+  "precision_macro": 0.9591,
+  "recall_macro": 0.9567,
+  "f1_macro": 0.9569,
+  "confusion_matrix": [
+    [
+      30,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      30,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      2,
+      0,
+      26,
+      0,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      30,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      1,
+      0,
+      0,
+      0,
+      28,
+      0,
+      0,
+      1,
+      0,
+      0
+    ],
+    [
+      1,
+      0,
+      0,
+      0,
+      2,
+      27,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      29,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      29,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      29,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      29
+    ]
+  ],
+  "classification_report": {
+    "Reconnaissance": {
+      "precision": 0.8823529411764706,
+      "recall": 1.0,
+      "f1-score": 0.9375,
+      "support": 30.0
+    },
+    "Brute Force": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 30.0
+    },
+    "Initial Access": {
+      "precision": 0.9629629629629629,
+      "recall": 0.8666666666666667,
+      "f1-score": 0.9122807017543859,
+      "support": 30.0
+    },
+    "Privilege Escalation": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 30.0
+    },
+    "Tool Transfer": {
+      "precision": 0.8484848484848485,
+      "recall": 0.9333333333333333,
+      "f1-score": 0.8888888888888888,
+      "support": 30.0
+    },
+    "Malware Deployment": {
+      "precision": 0.9642857142857143,
+      "recall": 0.9,
+      "f1-score": 0.9310344827586207,
+      "support": 30.0
+    },
+    "Persistence": {
+      "precision": 1.0,
+      "recall": 0.9666666666666667,
+      "f1-score": 0.9830508474576272,
+      "support": 30.0
+    },
+    "Resource Hijacking": {
+      "precision": 0.9666666666666667,
+      "recall": 0.9666666666666667,
+      "f1-score": 0.9666666666666667,
+      "support": 30.0
+    },
+    "Data Exfiltration": {
+      "precision": 0.9666666666666667,
+      "recall": 0.9666666666666667,
+      "f1-score": 0.9666666666666667,
+      "support": 30.0
+    },
+    "Benign or Unknown Activity": {
+      "precision": 1.0,
+      "recall": 0.9666666666666667,
+      "f1-score": 0.9830508474576272,
+      "support": 30.0
+    },
+    "accuracy": 0.9566666666666667,
+    "macro avg": {
+      "precision": 0.9591419800243329,
+      "recall": 0.9566666666666667,
+      "f1-score": 0.9569139101650481,
+      "support": 300.0
+    },
+    "weighted avg": {
+      "precision": 0.9591419800243329,
+      "recall": 0.9566666666666667,
+      "f1-score": 0.9569139101650483,
+      "support": 300.0
+    }
+  },
+  "train_samples": 900,
+  "test_samples": 300,
+  "dataset_path": "ml_engine/dataset/synthetic_honeypot_sessions.csv",
+  "trained_at": "2026-12-09T09:30:40.969359Z",
+  "feature_importances": {
+    "max_command_length": 0.1124,
+    "privesc_cmd_count": 0.0777,
+    "exfiltration_cmd_count": 0.064,
+    "recon_cmd_count": 0.0634,
+    "avg_command_length": 0.0613,
+    "resource_hijack_cmd_count": 0.0597,
+    "malicious_indicator_count": 0.0587,
+    "malware_deploy_cmd_count": 0.0523,
+    "benign_cmd_count": 0.0513,
+    "initial_access_cmd_count": 0.0504,
+    "login_failure_ratio": 0.049,
+    "persistence_cmd_count": 0.0439,
+    "failed_login_count": 0.0418,
+    "session_duration_sec": 0.0363,
+    "command_frequency_per_min": 0.031,
+    "total_events": 0.0281,
+    "tool_transfer_cmd_count": 0.0212,
+    "unique_usernames_tried": 0.0208,
+    "url_count": 0.0196,
+    "unique_commands": 0.0177,
+    "total_commands": 0.0176,
+    "pipe_or_chain_count": 0.0152,
+    "success_login_count": 0.0065,
+    "unique_command_ratio": 0.0,
+    "evasion_cmd_count": 0.0
+  }
+}

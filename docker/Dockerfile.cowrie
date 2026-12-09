@@ -1,0 +1,12 @@
+FROM cowrie/cowrie:latest
+
+USER root
+
+# Copy custom safe Cowrie configuration and initial honeyfs overlay
+COPY docker/cowrie.cfg /cowrie/cowrie-git/etc/cowrie.cfg
+COPY honeypot/honeyfs_overlay/ /cowrie/cowrie-git/honeyfs/
+
+RUN chown -R cowrie:cowrie /cowrie/cowrie-git/etc /cowrie/cowrie-git/honeyfs
+
+USER cowrie
+EXPOSE 2222

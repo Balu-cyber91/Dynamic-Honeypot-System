@@ -1,0 +1,26 @@
+# Virtual environments & Python artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Environment & secrets
+.env
+*.key
+*.pem
+
+# Runtime data, logs, and generated databases
+*.db
+*.sqlite
+*.sqlite3
+logs/*.json
+logs/*.jsonl
+logs/*.log
+reports/generated/*.pdf
+
+# OS & Editor files
+.DS_Store
+.vscode/
+.idea/

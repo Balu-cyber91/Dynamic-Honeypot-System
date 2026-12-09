@@ -1,0 +1,16 @@
+# Malicious domains and known mining/exploit endpoints
+pool.minexmr.com
+xmr-eu.nanopool.org
+cryptonight.net
+miner.darknet.org
+evil-c2.ddns.net
+pastebin-malware-raw.com
+botnet-payloads.ru
+miningpoolhub.com
+185.220.101.5
+45.154.255.89
+194.26.29.112
+coinhive.com
+monerohash.com
+supportxmr.com
+bitmonero.net
