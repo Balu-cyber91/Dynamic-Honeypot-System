@@ -52,7 +52,7 @@ Final_Project/
 │   ├── log_collector.py        # Offset-tracked JSONL reader with deduplication
 │   ├── log_parser.py           # Defensive Cowrie JSON parser & session grouper
 │   ├── feature_extractor.py    # 25-feature extractor for ML classification
-│   └── main.py                 # End-to-end CLI (`--mode ingest` / `--mode daemon`)
+│   └── main.py                 # End-to-end CLI (`--mode ingest` / `tail` / `daemon`)
 ├── ml_engine/
 │   ├── dataset/                # Synthetic demonstration CSV dataset
 │   ├── models/                 # Trained Random Forest bundle & evaluation JSON
@@ -73,13 +73,16 @@ Final_Project/
 ├── reports/
 │   └── report_generator.py     # ReportLab PDF security report generator
 ├── docker/
-│   ├── cowrie.cfg
-│   ├── Dockerfile.cowrie
-│   └── Dockerfile.app
+│   ├── cowrie.cfg              # Cowrie container SSH & JSON logging configuration
+│   ├── userdb.txt              # Lab honeypot accounts for Cowrie container
+│   ├── Dockerfile.cowrie       # Distroless Cowrie image (COPY --chown, no shell RUN)
+│   └── Dockerfile.app          # Python 3.12 runtime image for backend & dashboard
 ├── docs/
 │   └── PROJECT_ANALYSIS.md     # Source-verified analysis of Q-Cowrie
 ├── tests/                      # Unit & end-to-end integration tests
-├── docker-compose.yml
+├── Dockerfile                  # Root Dockerfile for standalone dashboard/app builds
+├── .dockerignore               # Excludes .venv, .git, *.db, and runtime logs
+├── docker-compose.yml          # Multi-container orchestration (cowrie, backend, dashboard)
 ├── requirements.txt
 ├── pytest.ini
 ├── .env.example
@@ -139,14 +142,58 @@ PYTHONPATH=. python -m ml_engine.train_model
    streamlit run dashboard/app.py --server.address 127.0.0.1 --server.port 8501
    ```
 
-### Option B: Docker Compose Deployment (Cowrie + Backend + Dashboard)
+### Option B: Docker & Docker Compose Deployment (Cowrie + Backend + Dashboard)
 
-When a Docker daemon is available, run from the **repository root** (where `docker-compose.yml` is located):
+The repository includes a multi-container [docker-compose.yml](docker-compose.yml) setup with three isolated services on a private bridge network (`honeypot_net`):
+
+| Container | Image / Dockerfile | Purpose | Ports & Mounts |
+| :--- | :--- | :--- | :--- |
+| `qcowrie-honeypot` (`cowrie`) | `docker/Dockerfile.cowrie` (`cowrie/cowrie:latest`) | Real Cowrie SSH honeypot emitting JSON logs | `127.0.0.1:2222:2222`; `cowrie_logs` volume, `docker/cowrie.cfg` (`:ro`), `docker/userdb.txt` (`:ro`), `./honeypot/honeyfs_overlay` |
+| `qcowrie-backend` (`backend`) | `docker/Dockerfile.app` (`python:3.12-slim`) | Tails `cowrie.json` (`--mode tail`), runs Random Forest + Q-Learning + deception overlay, writes SQLite | `cowrie_logs` (`:ro`), `./storage`, `./honeypot/honeyfs_overlay`, `./reports`, `./qcowrie/models` |
+| `qcowrie-dashboard` (`dashboard`) | `docker/Dockerfile.app` (`python:3.12-slim`) | Serves the 9-page Streamlit + Plotly dashboard & PDF generator | `127.0.0.1:8501:8501`; `./storage`, `cowrie_logs` (`:ro`), `./reports`, `./qcowrie/models`, `./ml_engine/models` |
+
+#### Key Docker Configuration Details
+- **Distroless Cowrie Image:** `cowrie/cowrie:latest` has no `/bin/sh` or shell utilities, so `docker/Dockerfile.cowrie` uses `COPY --chown=cowrie:cowrie` without any `RUN` commands.
+- **Volume Permissions:** Cowrie runs as UID `999` and writes logs to the shared Docker volume `cowrie_logs`; `backend` and `dashboard` run as UID `1000` (matching standard Linux VM users), reading `/app/logs` read-only and writing `collector_state.json`, `honeypot.db`, and PDFs to `./storage` and `./reports`.
+- **Security Hardening:** SSH (`2222`) and Streamlit (`8501`) bind strictly to `127.0.0.1`, Telnet is disabled in `docker/cowrie.cfg`, all services run non-root with `no-new-privileges:true`, and no sensitive host directories are mounted.
+
+#### 1. Start the Docker Stack
+Always run from the **repository root** (where `docker-compose.yml` is located):
 ```bash
-cd /home/bob/Documents/Final_Project   # or your cloned repo root
+cd Dynamic-Honeypot-System
 docker compose -f docker-compose.yml up --build -d
 ```
-SSH is bound strictly to `127.0.0.1:2222` and the dashboard to `127.0.0.1:8501` with `no-new-privileges:true` and no sensitive host directory mounts.
+*(Prefix with `sudo` if your user is not in the `docker` group.)*
+
+#### 2. Verify Containers & Logs
+```bash
+docker compose ps
+docker compose logs -f --tail=50
+```
+
+#### 3. Test an SSH Attack Against the Container
+Connect locally to port `2222` (lab credentials in `docker/userdb.txt`: `root`/`toor`, `root`/`password123`, `admin`/`admin`, `user`/`user123`):
+```bash
+ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1
+```
+*(Optional)* Ingest the included sample Cowrie logs into SQLite inside the running `backend` container:
+```bash
+docker compose exec backend python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json
+```
+
+#### 4. View Dashboard & Stop Stack
+- Open **http://127.0.0.1:8501** in your browser.
+- Stop containers while preserving `storage/honeypot.db` and `cowrie_logs`:
+  ```bash
+  docker compose down
+  ```
+  *(Use `docker compose down -v` if you also want to remove the `cowrie_logs` volume.)*
+
+#### Standalone App Image Build
+A root `Dockerfile` and `.dockerignore` are also provided if you want to build the Python app/dashboard image standalone:
+```bash
+docker build -t dynamic-honeypot-app .
+```
 
 ---
 
