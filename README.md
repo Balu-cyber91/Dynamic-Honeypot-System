@@ -141,9 +141,10 @@ PYTHONPATH=. python -m ml_engine.train_model
 
 ### Option B: Docker Compose Deployment (Cowrie + Backend + Dashboard)
 
-When a Docker daemon is available:
+When a Docker daemon is available, run from the **repository root** (where `docker-compose.yml` is located):
 ```bash
-docker compose up --build -d
+cd /home/bob/Documents/Final_Project   # or your cloned repo root
+docker compose -f docker-compose.yml up --build -d
 ```
 SSH is bound strictly to `127.0.0.1:2222` and the dashboard to `127.0.0.1:8501` with `no-new-privileges:true` and no sensitive host directory mounts.
 

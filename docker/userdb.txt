@@ -1,0 +1,6 @@
+# Simulated lab honeypot accounts for Cowrie container
+root:x:toor
+root:x:password123
+root:x:123456
+admin:x:admin
+user:x:user123

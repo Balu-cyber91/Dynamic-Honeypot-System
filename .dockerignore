@@ -1,0 +1,14 @@
+.venv/
+venv/
+.git/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+*.db
+*.sqlite*
+logs/*.json
+logs/*.jsonl
+logs/*.log
+logs/ssh_host_key*
+reports/generated/*.pdf
+.env

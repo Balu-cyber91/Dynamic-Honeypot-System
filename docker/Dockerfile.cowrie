@@ -2,9 +2,10 @@ FROM cowrie/cowrie:latest
 
 USER root
 
-# Copy custom safe Cowrie configuration and initial honeyfs overlay
+# Copy custom safe Cowrie configuration, lab userdb, and initial honeyfs overlay
 COPY docker/cowrie.cfg /cowrie/cowrie-git/etc/cowrie.cfg
-COPY honeypot/honeyfs_overlay/ /cowrie/cowrie-git/honeyfs/
+COPY docker/userdb.txt /cowrie/cowrie-git/etc/userdb.txt
+COPY honeypot/honeyfs_overlay/ /cowrie/cowrie-git/honeyfs/opt/deception/
 
 RUN chown -R cowrie:cowrie /cowrie/cowrie-git/etc /cowrie/cowrie-git/honeyfs
 

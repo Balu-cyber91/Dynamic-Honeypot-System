@@ -10,7 +10,9 @@ services:
       - "127.0.0.1:2222:2222"
     volumes:
       - ./logs:/cowrie/cowrie-git/var/log/cowrie
-      - ./honeypot/honeyfs_overlay:/cowrie/cowrie-git/honeyfs
+      - ./docker/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
+      - ./docker/userdb.txt:/cowrie/cowrie-git/etc/userdb.txt:ro
+      - ./honeypot/honeyfs_overlay:/cowrie/cowrie-git/honeyfs/opt/deception
     read_only: false
     security_opt:
       - no-new-privileges:true
