@@ -4,6 +4,25 @@ An intelligent, modular SSH honeypot system built on [Q-Cowrie](https://github.c
 
 ---
 
+## 🚀 Quick Start (Automated Setup)
+
+**One-command setup** — runs all prerequisites (venv, dependencies, Q-table pre-training, ML model training, DB init, sample log ingestion):
+
+```bash
+./setup.sh
+```
+
+> **Requirements:** Python 3.10+, `git`, `docker` (for Option B). The script creates `.venv/`, installs deps, pre-trains the Q-Cowrie Q-table (offline MDP), trains the Random Forest on synthetic data, initializes SQLite, and ingests sample logs.
+
+After setup completes, choose a run mode:
+
+| Mode | Command | Access | Best For |
+|------|---------|--------|----------|
+| **Local (Option A)** | `PYTHONPATH=. python -m backend.main --mode daemon` + `streamlit run dashboard/app.py` | `ssh -p 2222 root@127.0.0.1` (pw: `toor`) | Safe local testing, development |
+| **Docker (Option B)** | `docker compose -f docker-compose.yml up --build -d` | Dashboard: `http://127.0.0.1:8501` | Production-like, full Cowrie container |
+
+---
+
 ## Architecture Overview
 
 ```text
@@ -91,7 +110,9 @@ Final_Project/
 
 ---
 
-## Setup & Installation
+## Setup & Installation (Manual)
+
+If you prefer manual control or the automated script doesn't work for your environment:
 
 ```bash
 python3 -m venv .venv
@@ -100,13 +121,17 @@ pip install -e ./qcowrie -r requirements.txt
 cp .env.example .env
 ```
 
-### 1. Pre-train Q-Cowrie Q-Table (if not already generated)
+### 1. Pre-train Q-Cowrie Q-Table (Required — Cold-Start Problem)
+
+The Q-Learning engine requires a pre-trained Q-table for effective deception decisions. This runs offline MDP simulation on empirical Cowrie transition probabilities.
 
 ```bash
 cd qcowrie
 python scripts/run_offline_training.py
 cd ..
 ```
+
+> **Output:** `qcowrie/models/q_table.json` — loaded by `AdaptiveDecisionEngine` at startup.
 
 ### 2. Generate Dataset & Train Random Forest Classifier
 
@@ -115,7 +140,15 @@ PYTHONPATH=. python -m ml_engine.generate_synthetic_dataset --samples-per-class 
 PYTHONPATH=. python -m ml_engine.train_model
 ```
 
-> **Dataset Limitation Note:** `ml_engine/dataset/synthetic_honeypot_sessions.csv` is a **synthetically generated demonstration dataset** constructed from realistic Cowrie session command pools with multi-stage overlap. Evaluated metrics (`Accuracy: 0.9567`, `Weighted F1: 0.9569` on 300 held-out synthetic test samples) reflect this simulated corpus. You can pass any real labelled CSV dataset via `python -m ml_engine.train_model --dataset /path/to/labelled_sessions.csv`.
+> **Dataset Limitation Note:** `ml_engine/dataset/synthetic_honeypot_sessions.csv` is a **synthetically generated demonstration dataset** constructed from realistic Cowrie session command pools with multi-stage overlap. Evaluated metrics (`Accuracy: 0.9567`, `Weighted F1: 0.9569` on 300 held-out synthetic test samples) reflect this simulated corpus. **For production use, replace with real labelled Cowrie data:** `python -m ml_engine.train_model --dataset /path/to/labelled_sessions.csv`.
+
+### 3. Initialize Database & Ingest Sample Logs (Optional)
+
+```bash
+PYTHONPATH=. python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json
+```
+
+This populates `storage/honeypot.db` with 5 sample sessions so the dashboard has data immediately.
 
 ---
 
@@ -123,12 +156,9 @@ PYTHONPATH=. python -m ml_engine.train_model
 
 ### Option A: Local Execution (Recommended for Safe Testing)
 
-1. **Ingest sample Cowrie logs into SQLite:**
-   ```bash
-   PYTHONPATH=. python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json
-   ```
+> **Prerequisites:** Complete [Setup & Installation](#setup--installation-manual) first, or run `./setup.sh`.
 
-2. **Start the live sandboxed SSH honeypot daemon (localhost only, port 2222):**
+1. **Start the live sandboxed SSH honeypot daemon (localhost only, port 2222):**
    ```bash
    PYTHONPATH=. python -m backend.main --mode daemon --host 127.0.0.1 --port 2222
    ```
@@ -137,9 +167,15 @@ PYTHONPATH=. python -m ml_engine.train_model
    ssh -p 2222 -o StrictHostKeyChecking=no root@127.0.0.1
    ```
 
-3. **Launch the Streamlit monitoring dashboard:**
+2. **Launch the Streamlit monitoring dashboard (in a separate terminal):**
    ```bash
    streamlit run dashboard/app.py --server.address 127.0.0.1 --server.port 8501
+   ```
+   Open **http://127.0.0.1:8501** in your browser.
+
+3. **Optional: Tail live Cowrie logs into SQLite** (if running alongside Docker Cowrie):
+   ```bash
+   PYTHONPATH=. python -m backend.main --mode tail
    ```
 
 ### Option B: Docker & Docker Compose Deployment (Cowrie + Backend + Dashboard)
@@ -204,11 +240,64 @@ docker build -t dynamic-honeypot-app .
 
 ---
 
+## 🔧 Common Operations
+
+### Generate PDF Security Report
+```bash
+PYTHONPATH=. python -c "
+from reports.report_generator import generate_honeypot_report
+from storage.database import HoneypotDatabase
+generate_honeypot_report(HoneypotDatabase())
+"
+# Output: reports/generated/honeypot_security_report.pdf
+```
+
+### Ingest Custom Cowrie Logs
+```bash
+PYTHONPATH=. python -m backend.main --mode ingest --logs /path/to/cowrie.json
+```
+
+### Train on Real Labelled Data
+```bash
+PYTHONPATH=. python -m ml_engine.train_model --dataset /path/to/labelled_sessions.csv
+```
+
+### Reset Database & Collector State
+```bash
+rm storage/honeypot.db logs/collector_state.json
+PYTHONPATH=. python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json --reset-offset
+```
+
+### View Q-Table Policy Snapshot
+```bash
+PYTHONPATH=. python -c "
+from adaptive_engine.decision_engine import AdaptiveDecisionEngine
+engine = AdaptiveDecisionEngine()
+import json
+print(json.dumps(engine.get_q_table_snapshot(), indent=2))
+"
+
+---
+
 ## Automated Testing
 
 Run both upstream Q-Cowrie tests and the full project test suite:
 
 ```bash
+# Upstream Q-Cowrie tests
 cd qcowrie && ../.venv/bin/pytest tests/ -v && cd ..
+
+# Project tests (log processing, ML engine, adaptive decisions, dynamic adaptation, E2E, storage/pipeline/reports)
 .venv/bin/pytest tests/ -v
 ```
+
+### Test Coverage
+
+| Test File | Coverage |
+|-----------|----------|
+| `test_log_processing.py` | LogCollector (incremental, rotation, dedup), LogParser, FeatureExtractor |
+| `test_ml_engine.py` | End-to-end ML pipeline (generate → preprocess → train → evaluate → predict) |
+| `test_adaptive_decision.py` | StateMapper (10 categories, fallbacks), DecisionEngine (Q-table reuse, online updates) |
+| `test_dynamic_adaptation.py` | VirtualFS isolation, DeceptionManager mutations, live SSH loopback session |
+| `test_end_to_end_workflow.py` | Full pipeline: SSH → logs → ML → Q-Learning → deception → SQLite → PDF → Dashboard |
+| `test_storage_pipeline_reports.py` | SQLite deduplication, restart persistence, PDF generation, all 9 dashboard pages |
