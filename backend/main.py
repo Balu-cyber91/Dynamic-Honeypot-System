@@ -304,7 +304,8 @@ async def run_daemon(
         honeyfs_overlay_dir=pipeline.deception_manager.honeyfs_overlay_dir or "honeypot/honeyfs_overlay",
         on_command_event=on_live_cmd,
     )
-    acceptor = await start_honeypot_server(host=host, port=port, ctx=ctx)
+    host_key_path = os.getenv("SSH_HOST_KEY_PATH", "logs/ssh_host_key")
+    acceptor = await start_honeypot_server(host=host, port=port, ctx=ctx, host_key_path=host_key_path)
     pipeline.db.log_system_event(
         component="honeypot.ssh",
         severity="INFO",
@@ -320,13 +321,30 @@ async def run_daemon(
         await acceptor.wait_closed()
 
 
+async def run_log_tail(pipeline: HoneypotPipeline, poll_interval: float = 2.0) -> None:
+    """Continuously tails Cowrie JSON logs (ideal alongside Dockerized Cowrie)."""
+    pipeline.db.log_system_event(
+        component="backend.tail",
+        severity="INFO",
+        message=f"Tailing Cowrie JSON logs at {pipeline.log_path}",
+    )
+    while True:
+        pipeline.ingest_new_logs()
+        await asyncio.sleep(poll_interval)
+
+
 def main() -> None:
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
     parser = argparse.ArgumentParser(description="AI-Dynamic-Honeypot Backend Orchestrator")
-    parser.add_argument("--mode", choices=["ingest", "daemon"], default="ingest", help="Execution mode.")
+    parser.add_argument("--mode", choices=["ingest", "daemon", "tail"], default="ingest", help="Execution mode.")
     parser.add_argument("--logs", type=str, default=os.getenv("COWRIE_LOG_PATH", "logs/cowrie.json"))
+    parser.add_argument(
+        "--collector-state",
+        type=str,
+        default=os.getenv("COLLECTOR_STATE_PATH", "logs/collector_state.json"),
+    )
     parser.add_argument("--db", type=str, default=os.getenv("DATABASE_PATH", "storage/honeypot.db"))
     parser.add_argument("--model", type=str, default=os.getenv("ML_MODEL_PATH", "ml_engine/models/rf_attack_classifier.joblib"))
     parser.add_argument("--q-table", type=str, default=os.getenv("QCOWRIE_Q_TABLE_PATH", "qcowrie/models/q_table.json"))
@@ -337,6 +355,7 @@ def main() -> None:
 
     pipeline = HoneypotPipeline(
         log_path=args.logs,
+        collector_state_path=args.collector_state,
         db_path=args.db,
         model_path=args.model,
         q_table_path=args.q_table,
@@ -350,6 +369,11 @@ def main() -> None:
                 f"  - {r['session_id']} ({r['src_ip']}): {r['predicted_category']} "
                 f"[conf={r['confidence']:.2f}, risk={r['risk_level']}, state={r['q_state']}, reward=+{r['total_reward']:.1f}]"
             )
+    elif args.mode == "tail":
+        try:
+            asyncio.run(run_log_tail(pipeline))
+        except KeyboardInterrupt:
+            logger.info("Log tailer stopped by user.")
     else:
         try:
             asyncio.run(run_daemon(pipeline, host=args.host, port=args.port))

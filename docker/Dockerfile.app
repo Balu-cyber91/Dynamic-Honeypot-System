@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir -e ./qcowrie -r requirements.txt
 
 COPY . .
 
-RUN useradd -m -u 10001 honeypot && chown -R honeypot:honeypot /app
+RUN useradd -m -u 1000 honeypot && chown -R honeypot:honeypot /app
 USER honeypot
 
 EXPOSE 8501

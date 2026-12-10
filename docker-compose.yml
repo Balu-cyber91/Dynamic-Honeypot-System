@@ -9,7 +9,7 @@ services:
       # Safe default: bind SSH honeypot strictly to localhost
       - "127.0.0.1:2222:2222"
     volumes:
-      - ./logs:/cowrie/cowrie-git/var/log/cowrie
+      - cowrie_logs:/cowrie/cowrie-git/var/log/cowrie
       - ./docker/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
       - ./docker/userdb.txt:/cowrie/cowrie-git/etc/userdb.txt:ro
       - ./honeypot/honeyfs_overlay:/cowrie/cowrie-git/honeyfs/opt/deception
@@ -25,14 +25,18 @@ services:
       dockerfile: docker/Dockerfile.app
     container_name: qcowrie-backend
     restart: unless-stopped
-    command: python -m backend.main --mode daemon --host 127.0.0.1 --port 2223
+    command: python -m backend.main --mode tail
     env_file:
       - .env.example
+    environment:
+      - COLLECTOR_STATE_PATH=/app/storage/collector_state.json
+      - PYTHONUNBUFFERED=1
     volumes:
-      - ./logs:/app/logs
+      - cowrie_logs:/app/logs:ro
       - ./storage:/app/storage
       - ./honeypot/honeyfs_overlay:/app/honeypot/honeyfs_overlay
       - ./reports:/app/reports
+      - ./qcowrie/models:/app/qcowrie/models
     depends_on:
       - cowrie
     security_opt:
@@ -51,9 +55,11 @@ services:
       - "127.0.0.1:8501:8501"
     env_file:
       - .env.example
+    environment:
+      - PYTHONUNBUFFERED=1
     volumes:
       - ./storage:/app/storage
-      - ./logs:/app/logs
+      - cowrie_logs:/app/logs:ro
       - ./reports:/app/reports
       - ./qcowrie/models:/app/qcowrie/models
       - ./ml_engine/models:/app/ml_engine/models
@@ -63,6 +69,9 @@ services:
       - no-new-privileges:true
     networks:
       - honeypot_net
+
+volumes:
+  cowrie_logs:
 
 networks:
   honeypot_net:

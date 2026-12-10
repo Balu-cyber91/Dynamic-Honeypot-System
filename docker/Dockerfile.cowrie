@@ -1,13 +1,10 @@
 FROM cowrie/cowrie:latest
 
-USER root
-
-# Copy custom safe Cowrie configuration, lab userdb, and initial honeyfs overlay
-COPY docker/cowrie.cfg /cowrie/cowrie-git/etc/cowrie.cfg
-COPY docker/userdb.txt /cowrie/cowrie-git/etc/userdb.txt
-COPY honeypot/honeyfs_overlay/ /cowrie/cowrie-git/honeyfs/opt/deception/
-
-RUN chown -R cowrie:cowrie /cowrie/cowrie-git/etc /cowrie/cowrie-git/honeyfs
+# cowrie/cowrie:latest uses a distroless runtime image (no /bin/sh or shell utilities).
+# Set ownership via COPY --chown without invoking RUN.
+COPY --chown=cowrie:cowrie docker/cowrie.cfg /cowrie/cowrie-git/etc/cowrie.cfg
+COPY --chown=cowrie:cowrie docker/userdb.txt /cowrie/cowrie-git/etc/userdb.txt
+COPY --chown=cowrie:cowrie honeypot/honeyfs_overlay/ /cowrie/cowrie-git/honeyfs/opt/deception/
 
 USER cowrie
 EXPOSE 2222
