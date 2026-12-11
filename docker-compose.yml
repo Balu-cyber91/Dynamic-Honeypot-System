@@ -6,8 +6,8 @@ services:
     container_name: qcowrie-honeypot
     restart: unless-stopped
     ports:
-      # Safe default: bind SSH honeypot strictly to localhost
-      - "127.0.0.1:2222:2222"
+      # Bind to all interfaces for external access (e.g., from Kali)
+      - "0.0.0.0:2222:2222"
     volumes:
       - cowrie_logs:/cowrie/cowrie-git/var/log/cowrie
       - ./docker/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
@@ -52,7 +52,7 @@ services:
     restart: unless-stopped
     command: streamlit run dashboard/app.py --server.address 0.0.0.0 --server.port 8501 --server.headless true
     ports:
-      - "127.0.0.1:8501:8501"
+      - "0.0.0.0:8501:8501"
     env_file:
       - .env.example
     environment:

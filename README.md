@@ -19,7 +19,7 @@ After setup completes, choose a run mode:
 | Mode | Command | Access | Best For |
 |------|---------|--------|----------|
 | **Local (Option A)** | `PYTHONPATH=. python -m backend.main --mode daemon` + `streamlit run dashboard/app.py` | `ssh -p 2222 root@127.0.0.1` (pw: `toor`) | Safe local testing, development |
-| **Docker (Option B)** | `docker compose -f docker-compose.yml up --build -d` | Dashboard: `http://127.0.0.1:8501` | Production-like, full Cowrie container |
+| **Docker (Option B)** | `docker compose -f docker-compose.yml up --build -d` | Dashboard: `http://<HOST_IP>:8501` | Production-like, full Cowrie container |
 
 ---
 
@@ -29,7 +29,7 @@ After setup completes, choose a run mode:
 Attacker (SSH Client)
   │
   ▼
-Honeypot Layer (`honeypot/ssh_honeypot.py` on 127.0.0.1:2222 or Docker `cowrie/cowrie`)
+Honeypot Layer (`honeypot/ssh_honeypot.py` on 0.0.0.0:2222 or Docker `cowrie/cowrie` on 0.0.0.0:2222)
   │  ├─ Emits Cowrie JSONL logs (`logs/cowrie.json`, passwords redacted)
   │  └─ Isolated per-session `VirtualFilesystem` (`honeypot/virtual_fs.py`)
   ▼
@@ -65,7 +65,7 @@ Final_Project/
 ├── qcowrie/                    # Preserved upstream Q-Cowrie repository (MIT License)
 ├── honeypot/
 │   ├── virtual_fs.py           # Sandboxed per-session Debian 11 virtual filesystem
-│   ├── ssh_honeypot.py         # Local AsyncSSH honeypot bound to 127.0.0.1:2222
+│   ├── ssh_honeypot.py         # Local AsyncSSH honeypot (binds to 0.0.0.0:2222 with --host 0.0.0.0)
 │   └── honeyfs_overlay/        # Persistent decoy overlay for Cowrie Docker mounts
 ├── backend/
 │   ├── log_collector.py        # Offset-tracked JSONL reader with deduplication
@@ -169,9 +169,9 @@ This populates `storage/honeypot.db` with 5 sample sessions so the dashboard has
 
 2. **Launch the Streamlit monitoring dashboard (in a separate terminal):**
    ```bash
-   streamlit run dashboard/app.py --server.address 127.0.0.1 --server.port 8501
+   streamlit run dashboard/app.py --server.address 0.0.0.0 --server.port 8501
    ```
-   Open **http://127.0.0.1:8501** in your browser.
+   Open **http://<HOST_IP>:8501** in your browser (or `http://127.0.0.1:8501` locally).
 
 3. **Optional: Tail live Cowrie logs into SQLite** (if running alongside Docker Cowrie):
    ```bash
@@ -184,9 +184,9 @@ The repository includes a multi-container [docker-compose.yml](docker-compose.ym
 
 | Container | Image / Dockerfile | Purpose | Ports & Mounts |
 | :--- | :--- | :--- | :--- |
-| `qcowrie-honeypot` (`cowrie`) | `docker/Dockerfile.cowrie` (`cowrie/cowrie:latest`) | Real Cowrie SSH honeypot emitting JSON logs | `127.0.0.1:2222:2222`; `cowrie_logs` volume, `docker/cowrie.cfg` (`:ro`), `docker/userdb.txt` (`:ro`), `./honeypot/honeyfs_overlay` |
+| `qcowrie-honeypot` (`cowrie`) | `docker/Dockerfile.cowrie` (`cowrie/cowrie:latest`) | Real Cowrie SSH honeypot emitting JSON logs | `0.0.0.0:2222:2222`; `cowrie_logs` volume, `docker/cowrie.cfg` (`:ro`), `docker/userdb.txt` (`:ro`), `./honeypot/honeyfs_overlay` |
 | `qcowrie-backend` (`backend`) | `docker/Dockerfile.app` (`python:3.12-slim`) | Tails `cowrie.json` (`--mode tail`), runs Random Forest + Q-Learning + deception overlay, writes SQLite | `cowrie_logs` (`:ro`), `./storage`, `./honeypot/honeyfs_overlay`, `./reports`, `./qcowrie/models` |
-| `qcowrie-dashboard` (`dashboard`) | `docker/Dockerfile.app` (`python:3.12-slim`) | Serves the 9-page Streamlit + Plotly dashboard & PDF generator | `127.0.0.1:8501:8501`; `./storage`, `cowrie_logs` (`:ro`), `./reports`, `./qcowrie/models`, `./ml_engine/models` |
+| `qcowrie-dashboard` (`dashboard`) | `docker/Dockerfile.app` (`python:3.12-slim`) | Serves the 9-page Streamlit + Plotly dashboard & PDF generator | `0.0.0.0:8501:8501`; `./storage`, `cowrie_logs` (`:ro`), `./reports`, `./qcowrie/models`, `./ml_engine/models` |
 
 #### Key Docker Configuration Details
 - **Distroless Cowrie Image:** `cowrie/cowrie:latest` has no `/bin/sh` or shell utilities, so `docker/Dockerfile.cowrie` uses `COPY --chown=cowrie:cowrie` without any `RUN` commands.
@@ -218,7 +218,7 @@ docker compose exec backend python -m backend.main --mode ingest --logs qcowrie/
 ```
 
 #### 4. View Dashboard & Stop Stack
-- Open **http://127.0.0.1:8501** in your browser.
+- Open **http://<HOST_IP>:8501** in your browser (or `http://127.0.0.1:8501` locally).
 - Stop containers while preserving `storage/honeypot.db` and `cowrie_logs`:
   ```bash
   docker compose down
