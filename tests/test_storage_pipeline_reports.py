@@ -87,7 +87,8 @@ def test_dashboard_renders_empty_and_populated_states(tmp_path: Path, monkeypatc
     at = AppTest.from_file(app_path, default_timeout=15)
     at.run()
     assert not at.exception
-    assert any("No honeypot sessions recorded yet" in info.value for info in at.info)
+    # Empty state is now rendered via custom HTML markdown, check markdown elements
+    assert any("No Honeypot Sessions Recorded" in md.value for md in at.markdown)
 
     # Populate a DB and switch pages across all 9 pages
     pop_db = tmp_path / "populated.db"
