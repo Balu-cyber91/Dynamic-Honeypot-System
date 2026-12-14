@@ -41,6 +41,7 @@ class HoneypotDatabase:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 30000;")
         try:
             yield conn
             conn.commit()
@@ -54,6 +55,7 @@ class HoneypotDatabase:
         """Executes `schema.sql` idempotently to initialize tables and indexes."""
         schema_sql = self.schema_path.read_text(encoding="utf-8")
         with self.connection() as conn:
+            conn.execute("PRAGMA journal_mode = WAL;")
             conn.executescript(schema_sql)
 
     @staticmethod

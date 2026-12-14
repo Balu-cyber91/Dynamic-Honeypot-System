@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 from datetime import datetime, timezone
@@ -27,7 +28,7 @@ from adaptive_engine.decision_engine import AdaptiveDecisionEngine
 from adaptive_engine.deception_manager import DeceptionManager
 from backend.feature_extractor import FeatureExtractor
 from backend.log_collector import LogCollector
-from backend.log_parser import CowrieSessionLogParser, ParsedSession
+from backend.log_parser import CowrieSessionLogParser, ParsedSession, parse_timestamp
 from honeypot.ssh_honeypot import HoneypotRuntimeContext, start_honeypot_server
 from honeypot.virtual_fs import VirtualFilesystem
 from ml_engine.predict_attack import AttackPredictor
@@ -77,40 +78,111 @@ class HoneypotPipeline:
             self._session_vfs[session_id] = VirtualFilesystem()
         return self._session_vfs[session_id]
 
-    def process_session(self, session: ParsedSession) -> Dict[str, Any]:
+    def process_session(self, session: ParsedSession, incremental: bool = True) -> Dict[str, Any]:
         """Runs ML classification, Q-Learning decision, deception, and SQLite storage for a session."""
-        feat_row = self.feature_extractor.extract_session_features(session)
-        prediction = self.predictor.predict_from_features(feat_row)
         vfs = self._get_vfs(session.session_id)
 
         existing_sess = self.db.fetch_all(
             """
-            SELECT total_commands, failed_logins, success_logins, is_closed
+            SELECT start_time, end_time, failed_logins, success_logins,
+                   usernames_tried, total_commands, is_closed
             FROM sessions WHERE session_id = ?
             """,
             (session.session_id,),
         )
-        session_changed = (
-            not existing_sess
-            or int(existing_sess[0]["total_commands"]) != len(session.commands)
-            or int(existing_sess[0]["failed_logins"]) != session.failed_logins
-            or int(existing_sess[0]["success_logins"]) != session.success_logins
-            or bool(existing_sess[0]["is_closed"]) != bool(session.is_closed)
+        prev = existing_sess[0] if existing_sess else None
+
+        # Merge incremental poll batches with previously persisted session state
+        # so multi-poll sessions (--mode tail) accumulate rather than overwrite.
+        if prev is not None and incremental:
+            prev_cmds_rows = self.db.fetch_all(
+                "SELECT command_text FROM commands WHERE session_id = ? ORDER BY command_id ASC",
+                (session.session_id,),
+            )
+            prev_cmds = [str(r["command_text"]) for r in prev_cmds_rows]
+            try:
+                prev_users = json.loads(prev["usernames_tried"] or "[]")
+            except (TypeError, json.JSONDecodeError):
+                prev_users = []
+
+            merged_start = str(prev["start_time"])
+            prev_start_dt = parse_timestamp(prev["start_time"])
+            new_start_dt = parse_timestamp(session.start_time)
+            if prev_start_dt and new_start_dt and new_start_dt < prev_start_dt:
+                merged_start = session.start_time
+
+            merged_end = session.end_time
+            prev_end_dt = parse_timestamp(prev["end_time"])
+            new_end_dt = parse_timestamp(session.end_time)
+            if prev_end_dt and new_end_dt and prev_end_dt > new_end_dt:
+                merged_end = str(prev["end_time"])
+
+            start_dt = parse_timestamp(merged_start)
+            end_dt = parse_timestamp(merged_end)
+            if start_dt and end_dt:
+                merged_duration = round(max(0.0, (end_dt - start_dt).total_seconds()), 3)
+            else:
+                merged_duration = max(float(session.duration_seconds), 0.0)
+
+            merged_failed = int(prev["failed_logins"]) + session.failed_logins
+            merged_success = int(prev["success_logins"]) + session.success_logins
+            merged_usernames = sorted(set(prev_users) | set(session.usernames_tried))
+            merged_commands = prev_cmds + list(session.commands)
+            merged_is_closed = bool(prev["is_closed"]) or session.is_closed
+            session_changed = (
+                session.failed_logins > 0
+                or session.success_logins > 0
+                or len(session.commands) > 0
+                or (bool(prev["is_closed"]) != merged_is_closed)
+            )
+        else:
+            merged_start = session.start_time
+            merged_end = session.end_time
+            merged_duration = session.duration_seconds
+            merged_failed = session.failed_logins
+            merged_success = session.success_logins
+            merged_usernames = list(session.usernames_tried)
+            merged_commands = list(session.commands)
+            merged_is_closed = session.is_closed
+            session_changed = (
+                prev is None
+                or int(prev["total_commands"]) != len(merged_commands)
+                or int(prev["failed_logins"]) != merged_failed
+                or int(prev["success_logins"]) != merged_success
+                or bool(prev["is_closed"]) != merged_is_closed
+            )
+
+        cumulative_session = ParsedSession(
+            session_id=session.session_id,
+            src_ip=session.src_ip,
+            dst_port=session.dst_port,
+            start_time=merged_start,
+            end_time=merged_end,
+            duration_seconds=merged_duration,
+            events=session.events,
+            commands=merged_commands,
+            usernames_tried=merged_usernames,
+            failed_logins=merged_failed,
+            success_logins=merged_success,
+            is_closed=merged_is_closed,
         )
+
+        feat_row = self.feature_extractor.extract_session_features(cumulative_session)
+        prediction = self.predictor.predict_from_features(feat_row)
 
         # Ensure attacker and session exist before inserting child rows
         self.db.upsert_session(
             session_id=session.session_id,
             src_ip=session.src_ip,
             dst_port=session.dst_port,
-            start_time=session.start_time,
-            end_time=session.end_time,
-            duration_seconds=session.duration_seconds,
-            failed_logins=session.failed_logins,
-            success_logins=session.success_logins,
-            usernames_tried=session.usernames_tried,
-            total_commands=len(session.commands),
-            is_closed=session.is_closed,
+            start_time=merged_start,
+            end_time=merged_end,
+            duration_seconds=merged_duration,
+            failed_logins=merged_failed,
+            success_logins=merged_success,
+            usernames_tried=merged_usernames,
+            total_commands=len(merged_commands),
+            is_closed=merged_is_closed,
             predicted_category=prediction.predicted_category,
             risk_level=prediction.risk_level,
             prediction_confidence=prediction.confidence,
@@ -122,7 +194,7 @@ class HoneypotPipeline:
             self.db.insert_prediction_and_classification(
                 session_id=session.session_id,
                 src_ip=session.src_ip,
-                timestamp=session.end_time,
+                timestamp=merged_end,
                 predicted_category=prediction.predicted_category,
                 raw_top_category=prediction.raw_top_category,
                 risk_level=prediction.risk_level,
@@ -133,20 +205,25 @@ class HoneypotPipeline:
             )
 
         cmd_events = [e for e in session.events if e.command]
+        login_events = [
+            e for e in session.events
+            if e.eventid in ("cowrie.login.failed", "cowrie.login.success")
+        ]
         existing_decisions = self.db.fetch_all(
             "SELECT decision_id FROM q_learning_decisions WHERE session_id = ? LIMIT 1",
             (session.session_id,),
         )
 
-        # If brute-force / login-only session without commands, record Q-decision & deception once
-        if not cmd_events and not existing_decisions:
+        # Record Q-decisions & adaptive responses for login events (when no commands) or first connect
+        if not cmd_events and (login_events or not existing_decisions):
             decision = self.decision_engine.decide(session.session_id, prediction, command=None)
             deception = self.deception_manager.apply(decision, "", vfs)
+            users_label = ",".join(merged_usernames) if merged_usernames else "unknown"
             self.db.insert_q_decision_and_response(
                 session_id=session.session_id,
                 src_ip=session.src_ip,
-                timestamp=session.end_time,
-                command_text=f"[LOGIN_EVENTS failed={session.failed_logins} success={session.success_logins}]",
+                timestamp=merged_end,
+                command_text=f"[LOGIN_EVENTS failed={merged_failed} success={merged_success} users={users_label}]",
                 previous_state=decision.previous_state.name,
                 next_state=decision.next_state.name,
                 observed_action=decision.observed_action.name,
@@ -165,8 +242,12 @@ class HoneypotPipeline:
                 description=deception.description,
             )
         else:
-            for idx, ev in enumerate(cmd_events):
+            seen_pair_counts: Dict[tuple[str, str], int] = {}
+            for ev in cmd_events:
                 cmd_text = ev.command or ""
+                pair_key = (ev.timestamp, cmd_text)
+                occ_idx = seen_pair_counts.get(pair_key, 0)
+                seen_pair_counts[pair_key] = occ_idx + 1
                 inserted = self.db.insert_command(
                     session_id=session.session_id,
                     src_ip=session.src_ip,
@@ -176,7 +257,7 @@ class HoneypotPipeline:
                     qcowrie_action=ev.qcowrie_action_name,
                     technique_id=ev.technique_id,
                     is_malicious_indicator=ev.is_malicious_indicator,
-                    seq_idx=idx,
+                    seq_idx=occ_idx,
                 )
                 if not inserted:
                     continue
@@ -227,14 +308,14 @@ class HoneypotPipeline:
             session_id=session.session_id,
             src_ip=session.src_ip,
             dst_port=session.dst_port,
-            start_time=session.start_time,
-            end_time=session.end_time,
-            duration_seconds=session.duration_seconds,
-            failed_logins=session.failed_logins,
-            success_logins=session.success_logins,
-            usernames_tried=session.usernames_tried,
-            total_commands=len(session.commands),
-            is_closed=session.is_closed,
+            start_time=merged_start,
+            end_time=merged_end,
+            duration_seconds=merged_duration,
+            failed_logins=merged_failed,
+            success_logins=merged_success,
+            usernames_tried=merged_usernames,
+            total_commands=len(merged_commands),
+            is_closed=merged_is_closed,
             predicted_category=prediction.predicted_category,
             risk_level=prediction.risk_level,
             prediction_confidence=prediction.confidence,
@@ -266,7 +347,10 @@ class HoneypotPipeline:
             return []
 
         sessions = self.parser.group_by_session(events)
-        results = [self.process_session(sess) for sess in sessions.values()]
+        results = [
+            self.process_session(sess, incremental=not reset_offset)
+            for sess in sessions.values()
+        ]
         self.db.log_system_event(
             component="backend.pipeline",
             severity="INFO",

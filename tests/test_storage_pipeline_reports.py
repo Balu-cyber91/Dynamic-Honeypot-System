@@ -76,6 +76,46 @@ def test_sqlite_pipeline_deduplication_and_persistence(tmp_path: Path) -> None:
     assert len(pdf_bytes) > 1500
 
 
+def test_incremental_multipoll_login_accumulation(tmp_path: Path) -> None:
+    log_file = tmp_path / "cowrie.json"
+    pipeline = HoneypotPipeline(
+        log_path=log_file,
+        collector_state_path=tmp_path / "state.json",
+        db_path=tmp_path / "honeypot.db",
+        honeyfs_overlay_dir=tmp_path / "overlay",
+    )
+
+    # Poll 1: connect only
+    log_file.write_text(
+        '{"timestamp": "2026-12-14T07:00:00Z", "eventid": "cowrie.session.connect", "session": "s_multi", "src_ip": "192.168.188.132", "dst_port": 2222}\n',
+        encoding="utf-8",
+    )
+    pipeline.ingest_new_logs()
+
+    # Poll 2: two failed login attempts
+    with log_file.open("a", encoding="utf-8") as fh:
+        fh.write('{"timestamp": "2026-12-14T07:00:03Z", "eventid": "cowrie.login.failed", "username": "root", "session": "s_multi", "src_ip": "192.168.188.132"}\n')
+        fh.write('{"timestamp": "2026-12-14T07:00:05Z", "eventid": "cowrie.login.failed", "username": "admin", "session": "s_multi", "src_ip": "192.168.188.132"}\n')
+    pipeline.ingest_new_logs()
+
+    # Poll 3: successful login + command
+    with log_file.open("a", encoding="utf-8") as fh:
+        fh.write('{"timestamp": "2026-12-14T07:00:08Z", "eventid": "cowrie.login.success", "username": "root", "session": "s_multi", "src_ip": "192.168.188.132"}\n')
+        fh.write('{"timestamp": "2026-12-14T07:00:10Z", "eventid": "cowrie.command.input", "input": "uname -a", "session": "s_multi", "src_ip": "192.168.188.132"}\n')
+    pipeline.ingest_new_logs()
+
+    sess_rows = pipeline.db.fetch_all("SELECT * FROM sessions WHERE session_id = ?", ("s_multi",))
+    assert len(sess_rows) == 1
+    assert sess_rows[0]["failed_logins"] == 2
+    assert sess_rows[0]["success_logins"] == 1
+    assert sess_rows[0]["total_commands"] == 1
+    assert sess_rows[0]["duration_seconds"] == 10.0
+
+    resp_rows = pipeline.db.fetch_all("SELECT command_text FROM adaptive_responses WHERE session_id = ? ORDER BY response_id ASC", ("s_multi",))
+    assert any("failed=2" in r["command_text"] for r in resp_rows)
+    assert any(r["command_text"] == "uname -a" for r in resp_rows)
+
+
 def test_dashboard_renders_empty_and_populated_states(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from streamlit.testing.v1 import AppTest
 
