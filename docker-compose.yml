@@ -6,8 +6,8 @@ services:
     container_name: qcowrie-honeypot
     restart: unless-stopped
     ports:
-      # Bind to all interfaces for external access (e.g., from Kali)
-      - "0.0.0.0:2222:2222"
+      # Bind host port 22 to container port 2222 (requires host SSH disabled)
+      - "0.0.0.0:22:2222"
     volumes:
       - cowrie_logs:/cowrie/cowrie-git/var/log/cowrie
       - ./docker/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro

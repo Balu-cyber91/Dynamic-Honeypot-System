@@ -1,7 +1,7 @@
 """
 Sandboxed Local SSH Honeypot Server (Cowrie-Compatible JSON Logging + Live Adaptation)
 
-Runs an AsyncSSH server bound to localhost (`127.0.0.1:2222` by default) that:
+Runs an AsyncSSH server bound to localhost (`127.0.0.1:22` by default) that:
 - Accepts SSH logins (recording failed and successful attempts in Cowrie JSON format).
 - Maintains a per-session isolated `VirtualFilesystem` (never executes host commands).
 - Feeds commands live into `FeatureExtractor`, `AttackPredictor`, `AdaptiveDecisionEngine`,
@@ -223,7 +223,7 @@ async def handle_ssh_client(
             )
         return deception.stdout
 
-    # Support single-command SSH exec (`ssh -p 2222 root@127.0.0.1 "uname -a"`)
+    # Support single-command SSH exec (`ssh -p 22 root@127.0.0.1 "uname -a"`)
     if process.command:
         out = process_command(process.command)
         if out:
@@ -269,7 +269,7 @@ def ensure_host_key(key_path: str | Path = "logs/ssh_host_key") -> Path:
 
 async def start_honeypot_server(
     host: str = "127.0.0.1",
-    port: int = 2222,
+    port: int = 22,
     ctx: Optional[HoneypotRuntimeContext] = None,
     host_key_path: str | Path = "logs/ssh_host_key",
 ) -> asyncssh.SSHAcceptor:

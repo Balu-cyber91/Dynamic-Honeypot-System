@@ -279,7 +279,7 @@ class HoneypotPipeline:
 async def run_daemon(
     pipeline: HoneypotPipeline,
     host: str = "127.0.0.1",
-    port: int = 2222,
+    port: int = 22,
     poll_interval: float = 2.0,
 ) -> None:
     """Runs the live sandboxed SSH honeypot + periodic incremental log ingestion loop."""
@@ -349,7 +349,7 @@ def main() -> None:
     parser.add_argument("--model", type=str, default=os.getenv("ML_MODEL_PATH", "ml_engine/models/rf_attack_classifier.joblib"))
     parser.add_argument("--q-table", type=str, default=os.getenv("QCOWRIE_Q_TABLE_PATH", "qcowrie/models/q_table.json"))
     parser.add_argument("--host", type=str, default=os.getenv("HONEYPOT_HOST", "127.0.0.1"))
-    parser.add_argument("--port", type=int, default=int(os.getenv("HONEYPOT_PORT", "2222")))
+    parser.add_argument("--port", type=int, default=int(os.getenv("HONEYPOT_PORT", "22")))
     parser.add_argument("--reset-offset", action="store_true", help="Re-read log file from offset 0.")
     args = parser.parse_args()
 

@@ -18,7 +18,7 @@ After setup completes, choose a run mode:
 
 | Mode | Command | Access | Best For |
 |------|---------|--------|----------|
-| **Local (Option A)** | `PYTHONPATH=. python -m backend.main --mode daemon` + `streamlit run dashboard/app.py` | `ssh -p 2222 root@127.0.0.1` (pw: `toor`) | Safe local testing, development |
+| **Local (Option A)** | `PYTHONPATH=. python -m backend.main --mode daemon` + `streamlit run dashboard/app.py` | `ssh -p 22 root@127.0.0.1` (pw: `toor`) | Safe local testing, development |
 | **Docker (Option B)** | `docker compose -f docker-compose.yml up --build -d` | Dashboard: `http://<HOST_IP>:8501` | Production-like, full Cowrie container |
 
 ---
@@ -29,7 +29,7 @@ After setup completes, choose a run mode:
 Attacker (SSH Client)
   │
   ▼
-Honeypot Layer (`honeypot/ssh_honeypot.py` on 0.0.0.0:2222 or Docker `cowrie/cowrie` on 0.0.0.0:2222)
+Honeypot Layer (`honeypot/ssh_honeypot.py` on 0.0.0.0:22 or Docker `cowrie/cowrie` on 0.0.0.0:22)
   │  ├─ Emits Cowrie JSONL logs (`logs/cowrie.json`, passwords redacted)
   │  └─ Isolated per-session `VirtualFilesystem` (`honeypot/virtual_fs.py`)
   ▼
@@ -65,7 +65,7 @@ Final_Project/
 ├── qcowrie/                    # Preserved upstream Q-Cowrie repository (MIT License)
 ├── honeypot/
 │   ├── virtual_fs.py           # Sandboxed per-session Debian 11 virtual filesystem
-│   ├── ssh_honeypot.py         # Local AsyncSSH honeypot (binds to 0.0.0.0:2222 with --host 0.0.0.0)
+│   ├── ssh_honeypot.py         # Local AsyncSSH honeypot (binds to 0.0.0.0:22 with --host 0.0.0.0)
 │   └── honeyfs_overlay/        # Persistent decoy overlay for Cowrie Docker mounts
 ├── backend/
 │   ├── log_collector.py        # Offset-tracked JSONL reader with deduplication
@@ -157,14 +157,22 @@ This populates `storage/honeypot.db` with 5 sample sessions so the dashboard has
 ### Option A: Local Execution (Recommended for Safe Testing)
 
 > **Prerequisites:** Complete [Setup & Installation](#setup--installation-manual) first, or run `./setup.sh`.
+>
+> ⚠️ **Port 22 requires root privileges.** Run with `sudo` or use `setcap`:
+> ```bash
+> sudo PYTHONPATH=. python -m backend.main --mode daemon --host 0.0.0.0 --port 22
+> # OR
+> sudo setcap 'cap_net_bind_service=+ep' $(which python3)
+> PYTHONPATH=. python -m backend.main --mode daemon --host 0.0.0.0 --port 22
+> ```
 
-1. **Start the live sandboxed SSH honeypot daemon (localhost only, port 2222):**
+1. **Start the live sandboxed SSH honeypot daemon (port 22):**
    ```bash
-   PYTHONPATH=. python -m backend.main --mode daemon --host 127.0.0.1 --port 2222
+   PYTHONPATH=. python -m backend.main --mode daemon --host 0.0.0.0 --port 22
    ```
    Test connecting locally using any SSH client (lab honey credentials: `root`/`toor` or `admin`/`admin`):
    ```bash
-   ssh -p 2222 -o StrictHostKeyChecking=no root@127.0.0.1
+   ssh -p 22 -o StrictHostKeyChecking=no root@127.0.0.1
    ```
 
 2. **Launch the Streamlit monitoring dashboard (in a separate terminal):**
@@ -180,18 +188,25 @@ This populates `storage/honeypot.db` with 5 sample sessions so the dashboard has
 
 ### Option B: Docker & Docker Compose Deployment (Cowrie + Backend + Dashboard)
 
+> ⚠️ **IMPORTANT: Disable host SSH on port 22 first** (the honeypot binds to host port 22):
+> ```bash
+> sudo systemctl stop ssh
+> sudo systemctl disable ssh
+> ```
+> *You'll need console/VMware access to the VM after this, as real SSH will be unavailable.*
+
 The repository includes a multi-container [docker-compose.yml](docker-compose.yml) setup with three isolated services on a private bridge network (`honeypot_net`):
 
 | Container | Image / Dockerfile | Purpose | Ports & Mounts |
 | :--- | :--- | :--- | :--- |
-| `qcowrie-honeypot` (`cowrie`) | `docker/Dockerfile.cowrie` (`cowrie/cowrie:latest`) | Real Cowrie SSH honeypot emitting JSON logs | `0.0.0.0:2222:2222`; `cowrie_logs` volume, `docker/cowrie.cfg` (`:ro`), `docker/userdb.txt` (`:ro`), `./honeypot/honeyfs_overlay` |
+| `qcowrie-honeypot` (`cowrie`) | `docker/Dockerfile.cowrie` (`cowrie/cowrie:latest`) | Real Cowrie SSH honeypot emitting JSON logs | `0.0.0.0:22:2222`; `cowrie_logs` volume, `docker/cowrie.cfg` (`:ro`), `docker/userdb.txt` (`:ro`), `./honeypot/honeyfs_overlay` |
 | `qcowrie-backend` (`backend`) | `docker/Dockerfile.app` (`python:3.12-slim`) | Tails `cowrie.json` (`--mode tail`), runs Random Forest + Q-Learning + deception overlay, writes SQLite | `cowrie_logs` (`:ro`), `./storage`, `./honeypot/honeyfs_overlay`, `./reports`, `./qcowrie/models` |
 | `qcowrie-dashboard` (`dashboard`) | `docker/Dockerfile.app` (`python:3.12-slim`) | Serves the 9-page Streamlit + Plotly dashboard & PDF generator | `0.0.0.0:8501:8501`; `./storage`, `cowrie_logs` (`:ro`), `./reports`, `./qcowrie/models`, `./ml_engine/models` |
 
 #### Key Docker Configuration Details
 - **Distroless Cowrie Image:** `cowrie/cowrie:latest` has no `/bin/sh` or shell utilities, so `docker/Dockerfile.cowrie` uses `COPY --chown=cowrie:cowrie` without any `RUN` commands.
 - **Volume Permissions:** Cowrie runs as UID `999` and writes logs to the shared Docker volume `cowrie_logs`; `backend` and `dashboard` run as UID `1000` (matching standard Linux VM users), reading `/app/logs` read-only and writing `collector_state.json`, `honeypot.db`, and PDFs to `./storage` and `./reports`.
-- **Security Hardening:** SSH (`2222`) and Streamlit (`8501`) bind strictly to `127.0.0.1`, Telnet is disabled in `docker/cowrie.cfg`, all services run non-root with `no-new-privileges:true`, and no sensitive host directories are mounted.
+- **Security Hardening:** SSH (host `22` → container `2222`) and Streamlit (`8501`) bind to `0.0.0.0`, Telnet is disabled in `docker/cowrie.cfg`, all services run non-root with `no-new-privileges:true`, and no sensitive host directories are mounted.
 
 #### 1. Start the Docker Stack
 Always run from the **repository root** (where `docker-compose.yml` is located):
@@ -208,9 +223,9 @@ docker compose logs -f --tail=50
 ```
 
 #### 3. Test an SSH Attack Against the Container
-Connect locally to port `2222` (lab credentials in `docker/userdb.txt`: `root`/`toor`, `root`/`password123`, `admin`/`admin`, `user`/`user123`):
+Connect to port `22` (lab credentials in `docker/userdb.txt`: `root`/`toor`, `root`/`password123`, `admin`/`admin`, `user`/`user123`):
 ```bash
-ssh -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1
+ssh -p 22 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@<HOST_IP>
 ```
 *(Optional)* Ingest the included sample Cowrie logs into SQLite inside the running `backend` container:
 ```bash
