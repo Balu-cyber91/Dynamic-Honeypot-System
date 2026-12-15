@@ -102,6 +102,9 @@ class AdaptiveDecisionEngine:
         # Track last known Q-Cowrie state per session
         self._session_states: Dict[str, AttackState] = {}
 
+    def release_session(self, session_id: str) -> None:
+        self._session_states.pop(session_id, None)
+
     def get_session_state(self, session_id: str) -> AttackState:
         """Returns the current Q-Cowrie state for `session_id` (defaults to S0)."""
         return self._session_states.get(session_id, AttackState.S0_RECONNAISSANCE)

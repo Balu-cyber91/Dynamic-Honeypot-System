@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -100,8 +101,8 @@ def test_incremental_multipoll_login_accumulation(tmp_path: Path) -> None:
 
     # Poll 3: successful login + command
     with log_file.open("a", encoding="utf-8") as fh:
-        fh.write('{"timestamp": "2026-12-14T07:00:08Z", "eventid": "cowrie.login.success", "username": "root", "session": "s_multi", "src_ip": "192.168.188.132"}\n')
-        fh.write('{"timestamp": "2026-12-14T07:00:10Z", "eventid": "cowrie.command.input", "input": "uname -a", "session": "s_multi", "src_ip": "192.168.188.132"}\n')
+        fh.write('{"timestamp": "2026-12-14T07:00:08Z", "eventid": "cowrie.login.success", "username": "root", "session": "s_multi"}\n')
+        fh.write('{"timestamp": "2026-12-14T07:00:10Z", "eventid": "cowrie.command.input", "input": "uname -a", "session": "s_multi"}\n')
     pipeline.ingest_new_logs()
 
     sess_rows = pipeline.db.fetch_all("SELECT * FROM sessions WHERE session_id = ?", ("s_multi",))
@@ -110,6 +111,10 @@ def test_incremental_multipoll_login_accumulation(tmp_path: Path) -> None:
     assert sess_rows[0]["success_logins"] == 1
     assert sess_rows[0]["total_commands"] == 1
     assert sess_rows[0]["duration_seconds"] == 10.0
+    assert sess_rows[0]['total_events'] == 5
+    features = pipeline.db.fetch_all('SELECT features_json FROM ml_classifications ORDER BY classification_id DESC LIMIT 1')
+    assert json.loads(features[0]['features_json'])['total_events'] == 5
+    assert pipeline.db.fetch_all('SELECT src_ip FROM commands') == [{'src_ip': '192.168.188.132'}]
 
     resp_rows = pipeline.db.fetch_all("SELECT command_text FROM adaptive_responses WHERE session_id = ? ORDER BY response_id ASC", ("s_multi",))
     assert any("failed=2" in r["command_text"] for r in resp_rows)
@@ -133,6 +138,11 @@ def test_dashboard_login_only_session(tmp_path: Path, monkeypatch: pytest.Monkey
     assert not app.exception
     assert app.dataframe[0].value['failed_logins'].tolist() == [3]
     assert app.dataframe[0].value['session_id'].tolist() == ['login-only']
+    app.text_input[0].set_value('192.0.2.2').run()
+    assert not app.exception and not app.dataframe
+    app.text_input[0].set_value('192.0.2.1').run()
+    assert not app.exception
+    assert app.dataframe[0].value['failed_logins'].tolist() == [3]
 
 
 def test_dashboard_renders_empty_and_populated_states(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

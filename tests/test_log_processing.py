@@ -62,6 +62,8 @@ def test_log_parser_handles_malformed_and_groups_sessions(tmp_path: Path) -> Non
     log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     parser = CowrieSessionLogParser("qcowrie/data/malicious_domains.txt")
+    assert parser.parse_line('{"eventid":"cowrie.login.failed"}') is None
+    assert parser.parse_line('{"eventid":"cowrie.client.version","session":"s1"}') is None
     events = parser.parse_file(log_file)
     assert len(events) == 5
     # Verify passwords were stripped from raw_event

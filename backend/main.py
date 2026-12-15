@@ -84,7 +84,7 @@ class HoneypotPipeline:
 
         existing_sess = self.db.fetch_all(
             """
-            SELECT start_time, end_time, failed_logins, success_logins,
+            SELECT src_ip, dst_port, total_events, start_time, end_time, failed_logins, success_logins,
                    usernames_tried, total_commands, is_closed
             FROM sessions WHERE session_id = ?
             """,
@@ -94,7 +94,13 @@ class HoneypotPipeline:
 
         # Merge incremental poll batches with previously persisted session state
         # so multi-poll sessions (--mode tail) accumulate rather than overwrite.
+        total_events = len(session.events)
         if prev is not None and incremental:
+            total_events += int(prev['total_events'])
+            # Later Cowrie records can omit connection metadata.
+            if session.src_ip == '0.0.0.0':
+                session.src_ip = prev['src_ip']
+            session.dst_port = prev['dst_port']
             prev_cmds_rows = self.db.fetch_all(
                 "SELECT command_text FROM commands WHERE session_id = ? ORDER BY command_id ASC",
                 (session.session_id,),
@@ -167,7 +173,7 @@ class HoneypotPipeline:
             is_closed=merged_is_closed,
         )
 
-        feat_row = self.feature_extractor.extract_session_features(cumulative_session)
+        feat_row = self.feature_extractor.extract_session_features(cumulative_session, total_events=total_events)
         prediction = self.predictor.predict_from_features(feat_row)
 
         # Ensure attacker and session exist before inserting child rows
@@ -188,6 +194,7 @@ class HoneypotPipeline:
             prediction_confidence=prediction.confidence,
             q_state=self.decision_engine.get_session_state(session.session_id).name,
             total_reward=0.0,
+            total_events=total_events,
         )
 
         if session_changed:
@@ -288,6 +295,11 @@ class HoneypotPipeline:
                     description=deception.description,
                 )
 
+        if merged_is_closed:
+            self._session_vfs.pop(session.session_id, None)
+            self.decision_engine.release_session(session.session_id)
+            self.deception_manager.release_session(session.session_id)
+
         # Derive authoritative cumulative reward and latest Q-state from SQLite
         rew_rows = self.db.fetch_all(
             "SELECT COALESCE(SUM(reward), 0.0) AS total_rew FROM q_learning_decisions WHERE session_id = ?",
@@ -321,6 +333,7 @@ class HoneypotPipeline:
             prediction_confidence=prediction.confidence,
             q_state=final_q_state,
             total_reward=session_reward,
+            total_events=total_events,
         )
 
         return {

@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 
+import sqlite3
+
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -84,9 +86,20 @@ def page_live_monitoring(db: HoneypotDatabase) -> None:
     feed = controls.radio('Activity', list(FEEDS), horizontal=True, label_visibility='collapsed')
     enabled = refresh.toggle('Refresh every 5 seconds', value=True)
 
+    source_ip = st.text_input('Source IP', placeholder='All sources — enter an exact IP to filter').strip()
+
     @st.fragment(run_every=5 if enabled else None)
     def activity() -> None:
-        frame = pd.DataFrame(db.fetch_all(FEEDS[feed] + ' LIMIT 100'))
+        query = FEEDS[feed]
+        params = ()
+        if source_ip:
+            query = f'SELECT * FROM ({query}) AS activity WHERE src_ip = ?'
+            params = (source_ip,)
+        try:
+            frame = pd.DataFrame(db.fetch_all(query + ' LIMIT 100', params))
+        except sqlite3.Error:
+            st.error('Cannot read activity. Check the database and refresh.')
+            return
         st.caption(f"Last checked {datetime.now(timezone.utc):%H:%M:%S} UTC · Latest 100 records")
         if feed == 'Logins':
             st.caption('One row per SSH session. Last event is the most recent session activity, not the time of each password attempt.')

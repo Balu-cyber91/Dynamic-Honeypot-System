@@ -500,7 +500,7 @@ def page_q_learning_analysis(db: HoneypotDatabase) -> None:
 
 def page_dynamic_deception(db: HoneypotDatabase) -> None:
     st.title('Dynamic Deception Activity')
-    st.caption('Adaptive filesystem mutations, shell responses, and deception strategies')
+    st.caption('In Docker, these are simulated decisions based on Cowrie logs. They do not confirm changes to a live SSH session.')
 
     resp_df = load_df(
         db,
@@ -524,22 +524,22 @@ def page_dynamic_deception(db: HoneypotDatabase) -> None:
     # Summary
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        st.metric("Total Responses", len(resp_df))
+        st.metric("Decisions", len(resp_df))
     with c2:
         active = resp_df["applies_to_active_session"].sum()
-        st.metric("Active Session", int(active))
+        st.metric("Target: current session", int(active))
     with c3:
         new_session = resp_df["requires_new_cowrie_session"].sum()
-        st.metric("New Cowrie Session", int(new_session))
+        st.metric("Needs new session", int(new_session))
     with c4:
         avg_delay = resp_df["delay_seconds"].mean()
-        st.metric("Avg Delay", f"{avg_delay:.2f}s")
+        st.metric("Avg simulated delay", f"{avg_delay:.2f}s")
 
     # Charts
     col1, col2 = st.columns(2)
 
     with col1:
-        st.subheader("Q-Cowrie Response Modes Applied")
+        st.subheader("Q-Cowrie Response Modes Selected")
         mode_counts = resp_df["response_mode"].value_counts().reset_index()
         mode_counts.columns = ["Response Mode", "Count"]
         fig_m = px.bar(mode_counts, x="Response Mode", y="Count", color="Response Mode", text="Count")

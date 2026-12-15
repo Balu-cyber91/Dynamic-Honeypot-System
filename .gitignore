@@ -24,3 +24,13 @@ reports/generated/*.pdf
 .DS_Store
 .vscode/
 .idea/
+
+# VM runtime state
+*.db-wal
+*.db-shm
+*.db-journal
+storage/*_state.json
+storage/*_state.json.tmp
+logs/ssh_host_key*
+honeypot/honeyfs_overlay/*
+!honeypot/honeyfs_overlay/.gitkeep

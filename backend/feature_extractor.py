@@ -197,7 +197,7 @@ class FeatureExtractor:
             "benign_cmd_count": float(benign_cnt),
         }
 
-    def extract_session_features(self, session: ParsedSession) -> Dict[str, Any]:
+    def extract_session_features(self, session: ParsedSession, *, total_events: Optional[int] = None) -> Dict[str, Any]:
         """Extracts features plus session identifiers from a `ParsedSession`."""
         features = self.extract_from_commands(
             commands=session.commands,
@@ -205,7 +205,7 @@ class FeatureExtractor:
             failed_logins=session.failed_logins,
             success_logins=session.success_logins,
             unique_usernames=len(session.usernames_tried),
-            total_events=len(session.events),
+            total_events=len(session.events) if total_events is None else total_events,
         )
         return {
             "session_id": session.session_id,

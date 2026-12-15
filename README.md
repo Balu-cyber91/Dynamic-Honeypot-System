@@ -4,29 +4,18 @@ An intelligent, modular SSH honeypot system built on [Q-Cowrie](https://github.c
 
 ---
 
-## 🚀 Quick Start (Automated Setup)
+## Docker quick start
 
-**One-command setup** — runs all prerequisites (venv, dependencies, Q-table pre-training, ML model training, DB initialization):
+Use a dedicated, isolated lab VM with Docker Engine and Compose v2. No host Python installation is needed. Run from the repository root. The application containers use UID 1000; ensure that user can write to `storage/`, `reports/generated/`, `honeypot/honeyfs_overlay/`, `ml_engine/models/` and `qcowrie/models/`.
 
-```bash
-./setup.sh
-```
+1. Check that VM port 22 is free. If it is your administrative SSH port, keep console access and change the Compose host port instead of disabling remote access.
+2. The dashboard has no built-in authentication and defaults to all IPv4 interfaces. Restrict access to trusted machines. For VM-only access, set `DASHBOARD_BIND_IP=127.0.0.1` in the root `.env` before starting Compose.
+3. For a fresh installation, run `./setup.sh` with the backend stopped. It builds the backend image, prepares missing models and initializes SQLite using temporary containers. It does not change host SSH settings or start listeners. Use `./setup.sh --demo` only if you want five sample sessions in your database.
+4. Start the stack with `docker compose up --build -d`. Check `docker compose ps` and `docker compose logs --tail=50 backend`. The SSH service uses VM port 22; open `http://<VM_IP>:8501` for monitoring.
 
-> **Requirements:** Python 3.10+, `git`, `docker`. The script creates `.venv/`, installs deps, pre-trains the Q-Cowrie Q-table (offline MDP), trains the Random Forest on synthetic data, and initializes SQLite. Sample log ingestion is opt-in with `./setup.sh --demo`. Existing sessions are preserved.
+**Upgrading:** Back up the database with the stack stopped. Rebuild with `docker compose up --build -d`. Existing databases gain a `sessions.total_events` column automatically. Old rows can only be backfilled from recorded commands, login counts and closure status. No database reset is required.
 
-**Dashboard:** Open Live Attack Monitoring → Logins for failed and successful attempts grouped by SSH session. Three failed passwords in one connection can appear as one row with three failures. The refresh control polls SQLite, not the SSH server. Use Attacker Sessions to filter by source IP. After UI changes, rebuild only the dashboard on the VM with `docker compose up -d --build --no-deps dashboard`.
-
-After setup completes, run the system via Docker:
-
-```bash
-docker compose -f docker-compose.yml up --build -d
-```
-
-Access:
-- **SSH Honeypot:** `ssh -p 22 root@<HOST_IP>` (password: `toor`)
-- **Dashboard:** `http://<HOST_IP>:8501`
-
----
+**Monitoring:** Live Attack Monitoring → Logins groups attempts by session. Three failed passwords in one connection can appear as a single row. Enter the exact source IP to filter before the latest 100 records are selected. Refresh polls SQLite, not the SSH server. Previously imported demo records are preserved.
 
 ## Architecture Overview
 
@@ -35,8 +24,8 @@ Attacker (SSH Client)
   │
   ▼
 Honeypot Layer (Docker `cowrie/cowrie` on host port 22 → container port 2222)
-  │  ├─ Emits Cowrie JSONL logs (`logs/cowrie.json`, passwords redacted)
-  │  └─ Isolated per-session `VirtualFilesystem` (`honeypot/virtual_fs.py`)
+  │  ├─ Emits Cowrie JSONL logs (shared volume; treat raw logs as sensitive)
+  │  └─ Cowrie controls the connected SSH shell
   ▼
 Log Processing (`backend/log_collector.py`, `log_parser.py`, `feature_extractor.py`)
   │  └─ Offset-tracked ingestion, password stripping, session grouping, 25 ML features
@@ -49,9 +38,9 @@ Q-Cowrie State Mapping & RL (`adaptive_engine/state_mapper.py`, `decision_engine
   │  └─ Reuses `q_cowrie.q_engine.QLearningEngine` for policy queries & online updates
   ▼
 Dynamic Adaptation (`adaptive_engine/deception_manager.py`)
-  │  ├─ Active-session mutations: decoy dirs/files, canary tokens, 1-core CPU throttling,
+  │  ├─ Backend simulations: decoy dirs/files, canary tokens, 1-core CPU throttling,
   │  │  and Q-Cowrie `ALLOW`/`BLOCK`/`DELAY`/`INSULT` shell responses
-  │  └─ Persistent Cowrie `honeyfs_overlay/` updates (applied to new Docker Cowrie sessions)
+  │  └─ Persistent Cowrie `honeyfs_overlay/` updates (visibility requires Cowrie verification)
   ▼
 SQLite Storage (`storage/database.py`, `storage/schema.sql`)
   │  └─ 8 tables: `attackers`, `sessions`, `commands`, `attack_predictions`,
@@ -115,166 +104,29 @@ Final_Project/
 
 ---
 
-## Setup & Installation (Manual)
+## Docker operations
 
-If you prefer manual control or the automated script doesn't work for your environment:
+| Service | Role | Persistent data |
+|---|---|---|
+| `cowrie` | SSH emulation, host 22 → container 2222 | Writes the `cowrie_logs` volume; reads the overlay |
+| `backend` | Polls logs, classifies sessions and simulates responses | Writes SQLite, collector state, Q-table and overlay |
+| `dashboard` | Streamlit analytics and PDF export | Reads SQLite and model artifacts; writes generated reports. No raw log mount. |
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ./qcowrie -r requirements.txt
-cp .env.example .env
-```
+- Stop without deleting data: `docker compose down`.
+- Rebuild only the dashboard: `docker compose up -d --build --no-deps dashboard`.
+- Export a PDF from **Reports and Analytics**. Model evaluation comes from the saved synthetic test split, not live traffic.
+- The collector saves its read position before the database finishes processing the batch. A crash during that interval can leave gaps in the dashboard. Preserve the original Cowrie logs for comparison.
+- Docker log processing is not an inline enforcement mechanism. Recorded responses describe simulations, not proof of actions taken by Cowrie. The Python SSH simulator is retained for development tests.
 
-### 1. Pre-train Q-Cowrie Q-Table (Required — Cold-Start Problem)
+See [the project review](PROJECT_REVIEW.md) for methodology, evaluation metrics and a demonstration walkthrough.
 
-The Q-Learning engine requires a pre-trained Q-table for effective deception decisions. This runs offline MDP simulation on empirical Cowrie transition probabilities.
+## Testing
 
-```bash
-cd qcowrie
-python scripts/run_offline_training.py
-cd ..
-```
-
-> **Output:** `qcowrie/models/q_table.json` — loaded by `AdaptiveDecisionEngine` at startup.
-
-### 2. Generate Dataset & Train Random Forest Classifier
+Run tests in an isolated container without the deployment's writable bind mounts. From the project root:
 
 ```bash
-PYTHONPATH=. python -m ml_engine.generate_synthetic_dataset --samples-per-class 120
-PYTHONPATH=. python -m ml_engine.train_model
-```
-
-> **Dataset Limitation Note:** `ml_engine/dataset/synthetic_honeypot_sessions.csv` is a **synthetically generated demonstration dataset** constructed from realistic Cowrie session command pools with multi-stage overlap. Evaluated metrics (`Accuracy: 0.9567`, `Weighted F1: 0.9569` on 300 held-out synthetic test samples) reflect this simulated corpus. **For production use, replace with real labelled Cowrie data:** `python -m ml_engine.train_model --dataset /path/to/labelled_sessions.csv`.
-
-### 3. Initialize Database & Ingest Sample Logs (Optional)
-
-```bash
-PYTHONPATH=. python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json
-```
-
-This populates `storage/honeypot.db` with 5 sample sessions so the dashboard has data immediately.
-
----
-
-## Running the System (Docker Only)
-
-> ⚠️ **IMPORTANT: Disable host SSH on port 22 first** (the honeypot binds to host port 22):
-> ```bash
-> sudo systemctl stop ssh
-> sudo systemctl disable ssh
-> ```
-> *You'll need console/VMware access to the VM after this, as real SSH will be unavailable.*
-
-The repository includes a multi-container [docker-compose.yml](docker-compose.yml) setup with three isolated services on a private bridge network (`honeypot_net`):
-
-| Container | Image / Dockerfile | Purpose | Ports & Mounts |
-| :--- | :--- | :--- | :--- |
-| `qcowrie-honeypot` (`cowrie`) | `docker/Dockerfile.cowrie` (`cowrie/cowrie:latest`) | Real Cowrie SSH honeypot emitting JSON logs | `0.0.0.0:22:2222`; `cowrie_logs` volume, `docker/cowrie.cfg` (`:ro`), `docker/userdb.txt` (`:ro`), `./honeypot/honeyfs_overlay` |
-| `qcowrie-backend` (`backend`) | `docker/Dockerfile.app` (`python:3.12-slim`) | Tails `cowrie.json` (`--mode tail`), runs Random Forest + Q-Learning + deception overlay, writes SQLite | `cowrie_logs` (`:ro`), `./storage`, `./honeypot/honeyfs_overlay`, `./reports`, `./qcowrie/models` |
-| `qcowrie-dashboard` (`dashboard`) | `docker/Dockerfile.app` (`python:3.12-slim`) | Serves the 9-page Streamlit + Plotly dashboard & PDF generator | `0.0.0.0:8501:8501`; `./storage`, `cowrie_logs` (`:ro`), `./reports`, `./qcowrie/models`, `./ml_engine/models` |
-
-#### Key Docker Configuration Details
-- **Distroless Cowrie Image:** `cowrie/cowrie:latest` has no `/bin/sh` or shell utilities, so `docker/Dockerfile.cowrie` uses `COPY --chown=cowrie:cowrie` without any `RUN` commands.
-- **Volume Permissions:** Cowrie runs as UID `999` and writes logs to the shared Docker volume `cowrie_logs`; `backend` and `dashboard` run as UID `1000` (matching standard Linux VM users), reading `/app/logs` read-only and writing `collector_state.json`, `honeypot.db`, and PDFs to `./storage` and `./reports`.
-- **Security Hardening:** SSH (host `22` → container `2222`) and Streamlit (`8501`) bind to `0.0.0.0`, Telnet is disabled in `docker/cowrie.cfg`, all services run non-root with `no-new-privileges:true`, and no sensitive host directories are mounted.
-
-#### 1. Start the Docker Stack
-Always run from the **repository root** (where `docker-compose.yml` is located):
-```bash
-docker compose -f docker-compose.yml up --build -d
-```
-*(Prefix with `sudo` if your user is not in the `docker` group.)*
-
-#### 2. Verify Containers & Logs
-```bash
-docker compose ps
-docker compose logs -f --tail=50
-```
-
-#### 3. Test an SSH Attack Against the Container
-Connect to port `22` (lab credentials in `docker/userdb.txt`: `root`/`toor`, `root`/`password123`, `admin`/`admin`, `user`/`user123`):
-```bash
-ssh -p 22 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@<HOST_IP>
-```
-*(Optional)* Ingest the included sample Cowrie logs into SQLite inside the running `backend` container:
-```bash
-docker compose exec backend python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json
-```
-
-#### 4. View Dashboard & Stop Stack
-- Open **http://<HOST_IP>:8501** in your browser.
-- Stop containers while preserving `storage/honeypot.db` and `cowrie_logs`:
-  ```bash
-  docker compose down
-  ```
-  *(Use `docker compose down -v` if you also want to remove the `cowrie_logs` volume.)*
-
-#### Standalone App Image Build
-A root `Dockerfile` and `.dockerignore` are also provided if you want to build the Python app/dashboard image standalone:
-```bash
-docker build -t dynamic-honeypot-app .
-```
-
----
-
-## Dynamic Adaptation Scope: Active Session vs. New Session
-
-- **Immediate (Active Session):** In `honeypot/ssh_honeypot.py` + `VirtualFilesystem`, directory creation (`/opt/internal_ops`, `/tmp/.quarantine`), decoy/canary file injection (`/opt/app/.env.example`, `/var/backups/customer_canary_2025.sql.bak`), simulated CPU profile downgrades (`lscpu` / `/proc/cpuinfo` reduced to 1 core on cryptomining detection), and Q-Cowrie `ALLOW` / `BLOCK` / `DELAY` / `INSULT` responses take effect **immediately** for subsequent commands in the active SSH session.
-- **New Session (External Cowrie Container):** Persistent decoy files written to `honeypot/honeyfs_overlay/` are mounted into Dockerized `cowrie/cowrie` and appear when Cowrie initializes **new** SSH sessions.
-
----
-
-## 🔧 Common Operations
-
-### Generate PDF Security Report
-```bash
-PYTHONPATH=. python -c "
-from reports.report_generator import generate_honeypot_report
-from storage.database import HoneypotDatabase
-generate_honeypot_report(HoneypotDatabase())
-"
-# Output: reports/generated/honeypot_security_report.pdf
-```
-
-### Ingest Custom Cowrie Logs
-```bash
-PYTHONPATH=. python -m backend.main --mode ingest --logs /path/to/cowrie.json
-```
-
-### Train on Real Labelled Data
-```bash
-PYTHONPATH=. python -m ml_engine.train_model --dataset /path/to/labelled_sessions.csv
-```
-
-### Reset Database & Collector State
-```bash
-rm storage/honeypot.db logs/collector_state.json
-PYTHONPATH=. python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json --reset-offset
-```
-
-### View Q-Table Policy Snapshot
-```bash
-PYTHONPATH=. python -c "
-from adaptive_engine.decision_engine import AdaptiveDecisionEngine
-engine = AdaptiveDecisionEngine()
-import json
-print(json.dumps(engine.get_q_table_snapshot(), indent=2))
-"
-```
-
----
-
-## Automated Testing
-
-Run both upstream Q-Cowrie tests and the full project test suite:
-
-```bash
-# Upstream Q-Cowrie tests
-cd qcowrie && ../.venv/bin/pytest tests/ -v && cd ..
-
-# Project tests (log processing, ML engine, adaptive decisions, dynamic adaptation, E2E, storage/pipeline/reports)
-.venv/bin/pytest tests/ -v
+docker build -f docker/Dockerfile.app -t honeypot-tests .
+docker run --rm --network none honeypot-tests sh -ec 'cd /app/qcowrie && python scripts/run_offline_training.py && python -m pytest tests && cd /app && python -m pytest tests'
 ```
 
 ### Test Coverage

@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     success_logins INTEGER NOT NULL DEFAULT 0,
     usernames_tried TEXT NOT NULL DEFAULT '[]',
     total_commands INTEGER NOT NULL DEFAULT 0,
+    total_events INTEGER NOT NULL DEFAULT 0,
     is_closed INTEGER NOT NULL DEFAULT 0,
     predicted_category TEXT DEFAULT 'Benign or Unknown Activity',
     risk_level TEXT DEFAULT 'Low',
@@ -117,6 +118,7 @@ CREATE TABLE IF NOT EXISTS system_events (
     details_json TEXT NOT NULL DEFAULT '{}'
 );
 
+CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_ip ON sessions(src_ip);
 CREATE INDEX IF NOT EXISTS idx_commands_session ON commands(session_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_session ON attack_predictions(session_id);

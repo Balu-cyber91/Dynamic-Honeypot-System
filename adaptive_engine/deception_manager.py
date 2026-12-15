@@ -63,6 +63,9 @@ class DeceptionManager:
         )
         self._applied_strategies: Dict[str, set[str]] = {}
 
+    def release_session(self, session_id: str) -> None:
+        self._applied_strategies.pop(session_id, None)
+
     def _write_overlay_file(self, rel_path: str, content: str) -> Optional[str]:
         """Writes a safe decoy file into the isolated `honeyfs_overlay/` directory."""
         if not self.honeyfs_overlay_dir:

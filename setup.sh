@@ -1,89 +1,34 @@
 #!/usr/bin/env bash
-# Quick-start setup script for AI-Driven Dynamic Honeypot System
-# Run from the repository root: ./setup.sh
-
+# Prepare the Compose deployment without starting the SSH or dashboard services.
 set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
 
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$PROJECT_ROOT"
-
-echo "=========================================="
-echo "AI-Driven Dynamic Honeypot - Quick Setup"
-echo "=========================================="
-echo ""
-
-# 1. Python virtual environment
-echo "[1/6] Setting up Python virtual environment..."
-if [[ ! -d ".venv" ]]; then
-    python3 -m venv .venv
-    echo "    Created .venv"
-else
-    echo "    .venv already exists"
-fi
-source .venv/bin/activate
-pip install --upgrade pip >/dev/null
-echo "    Virtual environment ready"
-
-# 2. Install dependencies (including Q-Cowrie in editable mode)
-echo "[2/6] Installing Python dependencies..."
-pip install -e ./qcowrie -r requirements.txt >/dev/null
-echo "    Dependencies installed"
-
-# 3. Pre-train Q-Cowrie Q-Table (cold-start problem)
-echo "[3/6] Pre-training Q-Cowrie Q-Table (offline MDP simulation)..."
-if [[ ! -f "qcowrie/models/q_table.json" ]]; then
-    cd qcowrie
-    python scripts/run_offline_training.py
-    cd ..
-    echo "    Q-Table generated at qcowrie/models/q_table.json"
-else
-    echo "    Q-Table already exists, skipping"
+if (( $# > 1 )) || [[ -n ${1:-} && $1 != --demo ]]; then
+    echo 'Usage: ./setup.sh [--demo]' >&2
+    exit 2
 fi
 
-# 4. Generate synthetic dataset & train Random Forest
-echo "[4/6] Generating synthetic dataset & training Random Forest classifier..."
-if [[ ! -f "ml_engine/models/rf_attack_classifier.joblib" ]]; then
-    PYTHONPATH=. python -m ml_engine.generate_synthetic_dataset --samples-per-class 120
-    PYTHONPATH=. python -m ml_engine.train_model
-    echo "    Model trained and saved to ml_engine/models/rf_attack_classifier.joblib"
-else
-    echo "    Model already exists, skipping"
+docker compose version >/dev/null
+running_backend=$(docker compose ps --status running -q backend)
+if [[ -n $running_backend ]]; then
+    echo 'Stop the backend before setup to avoid concurrent model and database writes.' >&2
+    exit 1
+fi
+mkdir -p ml_engine/models qcowrie/models honeypot/honeyfs_overlay reports/generated
+docker compose build backend
+prepare() {
+    docker compose run --rm --no-deps -T backend "$@"
+}
+if [[ ! -s qcowrie/models/q_table.json ]]; then
+    prepare sh -ec 'cd /app/qcowrie && python scripts/run_offline_training.py'
+fi
+if [[ ! -s ml_engine/models/rf_attack_classifier.joblib ]]; then
+    prepare sh -ec 'python -m ml_engine.generate_synthetic_dataset --samples-per-class 120 && python -m ml_engine.train_model'
+fi
+prepare python -c 'from storage.database import HoneypotDatabase; HoneypotDatabase()'
+if [[ ${1:-} == --demo ]]; then
+    prepare python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json --collector-state /app/storage/demo_state.json
 fi
 
-# 5. Initialize SQLite database (schema)
-echo "[5/6] Initializing SQLite database..."
-PYTHONPATH=. python -c "
-from storage.database import HoneypotDatabase
-db = HoneypotDatabase()
-print('    Database initialized at storage/honeypot.db')
-"
-
-echo "[6/6] Checking demo data preference..."
-if [[ "${1:-}" == "--demo" ]]; then
-    PYTHONPATH=. python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json >/dev/null
-    echo "    Sample logs ingested (5 sessions)"
-else
-    echo "    No sample sessions imported. Use ./setup.sh --demo to include them."
-fi
-
-echo ""
-echo "=========================================="
-echo "Setup Complete!"
-echo "=========================================="
-echo ""
-echo "Next steps:"
-echo ""
-echo "  Docker Compose (full stack):"
-echo "    docker compose -f docker-compose.yml up --build -d"
-echo "    Dashboard: http://<HOST_IP>:8501"
-echo "    SSH Honeypot: ssh -p 22 root@<HOST_IP> (password: toor)"
-echo ""
-echo "  ⚠️  IMPORTANT: Disable host SSH first:"
-echo "    sudo systemctl stop ssh && sudo systemctl disable ssh"
-echo ""
-echo "  Run tests:"
-echo "    .venv/bin/pytest tests/ -v"
-echo ""
-echo "  Generate PDF report:"
-echo "    PYTHONPATH=. python -c \"from reports.report_generator import generate_honeypot_report; from storage.database import HoneypotDatabase; generate_honeypot_report(HoneypotDatabase())\""
-echo ""
+echo 'Setup complete. Check that VM port 22 is free and dashboard access is restricted.'
+echo 'Start on the lab VM: docker compose up --build -d'

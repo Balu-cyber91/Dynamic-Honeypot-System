@@ -116,7 +116,7 @@ class CowrieSessionLogParser:
         try:
             payload = json.loads(stripped)
         except json.JSONDecodeError:
-            logger.debug("Skipping malformed JSON log line: %.80s", stripped)
+            logger.debug("Skipping malformed JSON log line")
             return None
 
         if not isinstance(payload, dict):
@@ -124,10 +124,9 @@ class CowrieSessionLogParser:
             return None
 
         eventid = str(payload.get("eventid") or "").strip()
-        if not eventid:
+        session_id = str(payload.get("session") or "").strip()
+        if eventid not in self.SUPPORTED_EVENTS or not session_id:
             return None
-
-        session_id = str(payload.get("session") or "").strip() or "unknown_session"
         src_ip = str(payload.get("src_ip") or "").strip() or "0.0.0.0"
 
         raw_port = payload.get("dst_port", 22)

@@ -6,13 +6,13 @@ services:
     container_name: qcowrie-honeypot
     restart: unless-stopped
     ports:
-      # Bind host port 22 to container port 2222 (requires host SSH disabled)
+      # Host port 22 must be free on the lab VM.
       - "0.0.0.0:22:2222"
     volumes:
       - cowrie_logs:/cowrie/cowrie-git/var/log/cowrie
       - ./docker/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
       - ./docker/userdb.txt:/cowrie/cowrie-git/etc/userdb.txt:ro
-      - ./honeypot/honeyfs_overlay:/cowrie/cowrie-git/honeyfs/opt/deception
+      - ./honeypot/honeyfs_overlay:/cowrie/cowrie-git/honeyfs/opt/deception:ro
     read_only: false
     security_opt:
       - no-new-privileges:true
@@ -35,7 +35,7 @@ services:
       - cowrie_logs:/app/logs:ro
       - ./storage:/app/storage
       - ./honeypot/honeyfs_overlay:/app/honeypot/honeyfs_overlay
-      - ./reports:/app/reports
+      - ./ml_engine/models:/app/ml_engine/models
       - ./qcowrie/models:/app/qcowrie/models
     depends_on:
       - cowrie
@@ -52,17 +52,16 @@ services:
     restart: unless-stopped
     command: streamlit run dashboard/app.py --server.address 0.0.0.0 --server.port 8501 --server.headless true
     ports:
-      - "0.0.0.0:8501:8501"
+      - "${DASHBOARD_BIND_IP:-0.0.0.0}:8501:8501"
     env_file:
       - .env.example
     environment:
       - PYTHONUNBUFFERED=1
     volumes:
       - ./storage:/app/storage
-      - cowrie_logs:/app/logs:ro
       - ./reports:/app/reports
-      - ./qcowrie/models:/app/qcowrie/models
-      - ./ml_engine/models:/app/ml_engine/models
+      - ./qcowrie/models:/app/qcowrie/models:ro
+      - ./ml_engine/models:/app/ml_engine/models:ro
     depends_on:
       - backend
     security_opt:

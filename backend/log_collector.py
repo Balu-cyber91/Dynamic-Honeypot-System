@@ -8,6 +8,7 @@ handle log rotation or truncation safely.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import json
 import logging
@@ -46,7 +47,7 @@ class LogCollector:
         self.log_path = Path(log_path)
         self.state_path = Path(state_path) if state_path else None
         self._offsets: Dict[str, Dict[str, int]] = {}
-        self._seen_hashes: set[str] = set()
+        self._seen_hashes: OrderedDict[str, None] = OrderedDict()
         self._load_state()
 
     def _load_state(self) -> None:
@@ -58,7 +59,7 @@ class LogCollector:
                 self._offsets = data.get("offsets", {})
                 seen = data.get("recent_hashes", [])
                 if isinstance(seen, list):
-                    self._seen_hashes = set(seen[-5000:])
+                    self._seen_hashes = OrderedDict.fromkeys(h for h in seen[-5000:] if isinstance(h, str))
         except (OSError, json.JSONDecodeError) as exc:
             logger.warning("Failed to load collector state from %s: %s", self.state_path, exc)
 
@@ -69,9 +70,11 @@ class LogCollector:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "offsets": self._offsets,
-                "recent_hashes": list(self._seen_hashes)[-5000:],
+                "recent_hashes": list(self._seen_hashes),
             }
-            self.state_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            pending = self.state_path.with_suffix(self.state_path.suffix + '.tmp')
+            pending.write_text(json.dumps(payload), encoding='utf-8')
+            pending.replace(self.state_path)
         except OSError as exc:
             logger.warning("Failed to persist collector state to %s: %s", self.state_path, exc)
 
@@ -151,7 +154,9 @@ class LogCollector:
                 digest = self._line_digest(line)
                 if digest in self._seen_hashes:
                     continue
-                self._seen_hashes.add(digest)
+                self._seen_hashes[digest] = None
+                if len(self._seen_hashes) > 5000:
+                    self._seen_hashes.popitem(last=False)
             collected.append(line)
 
         self._offsets[key] = {"offset": end_offset, "inode": stat.st_ino}

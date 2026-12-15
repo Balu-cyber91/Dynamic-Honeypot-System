@@ -57,6 +57,13 @@ class HoneypotDatabase:
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode = WAL;")
             conn.executescript(schema_sql)
+            if 'total_events' not in {row['name'] for row in conn.execute('PRAGMA table_info(sessions)')}:
+                # Two Compose services may open the same legacy database concurrently.
+                conn.execute('BEGIN IMMEDIATE')
+                if 'total_events' not in {row['name'] for row in conn.execute('PRAGMA table_info(sessions)')}:
+                    conn.execute('ALTER TABLE sessions ADD COLUMN total_events INTEGER NOT NULL DEFAULT 0')
+                    # Older rows lack exact event totals. Backfill only known activity.
+                    conn.execute('UPDATE sessions SET total_events = total_commands + failed_logins + success_logins + is_closed')
 
     @staticmethod
     def _higher_risk(r1: str, r2: str) -> str:
@@ -135,6 +142,7 @@ class HoneypotDatabase:
         prediction_confidence: float,
         q_state: str,
         total_reward: float,
+        total_events: int = 0,
     ) -> None:
         now = _utc_now()
         with self.connection() as conn:
@@ -163,11 +171,13 @@ class HoneypotDatabase:
                     session_id, src_ip, dst_port, start_time, end_time,
                     duration_seconds, failed_logins, success_logins, usernames_tried,
                     total_commands, is_closed, predicted_category, risk_level,
-                    prediction_confidence, q_state, total_reward, updated_at
+                    prediction_confidence, q_state, total_reward, updated_at, total_events
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
+                    start_time = excluded.start_time,
                     end_time = excluded.end_time,
+                    total_events = excluded.total_events,
                     duration_seconds = excluded.duration_seconds,
                     failed_logins = excluded.failed_logins,
                     success_logins = excluded.success_logins,
@@ -199,6 +209,7 @@ class HoneypotDatabase:
                     q_state,
                     float(total_reward),
                     now,
+                    total_events,
                 ),
             )
             self._recompute_attacker_totals(conn, src_ip)
