@@ -12,14 +12,17 @@ An intelligent, modular SSH honeypot system built on [Q-Cowrie](https://github.c
 ./setup.sh
 ```
 
-> **Requirements:** Python 3.10+, `git`, `docker` (for Option B). The script creates `.venv/`, installs deps, pre-trains the Q-Cowrie Q-table (offline MDP), trains the Random Forest on synthetic data, initializes SQLite, and ingests sample logs.
+> **Requirements:** Python 3.10+, `git`, `docker`. The script creates `.venv/`, installs deps, pre-trains the Q-Cowrie Q-table (offline MDP), trains the Random Forest on synthetic data, initializes SQLite, and ingests sample logs.
 
-After setup completes, choose a run mode:
+After setup completes, run the system via Docker:
 
-| Mode | Command | Access | Best For |
-|------|---------|--------|----------|
-| **Local (Option A)** | `PYTHONPATH=. python -m backend.main --mode daemon` + `streamlit run dashboard/app.py` | `ssh -p 22 root@127.0.0.1` (pw: `toor`) | Safe local testing, development |
-| **Docker (Option B)** | `docker compose -f docker-compose.yml up --build -d` | Dashboard: `http://<HOST_IP>:8501` | Production-like, full Cowrie container |
+```bash
+docker compose -f docker-compose.yml up --build -d
+```
+
+Access:
+- **SSH Honeypot:** `ssh -p 22 root@<HOST_IP>` (password: `toor`)
+- **Dashboard:** `http://<HOST_IP>:8501`
 
 ---
 
@@ -29,7 +32,7 @@ After setup completes, choose a run mode:
 Attacker (SSH Client)
   │
   ▼
-Honeypot Layer (`honeypot/ssh_honeypot.py` on 0.0.0.0:22 or Docker `cowrie/cowrie` on 0.0.0.0:22)
+Honeypot Layer (Docker `cowrie/cowrie` on host port 22 → container port 2222)
   │  ├─ Emits Cowrie JSONL logs (`logs/cowrie.json`, passwords redacted)
   │  └─ Isolated per-session `VirtualFilesystem` (`honeypot/virtual_fs.py`)
   ▼
@@ -65,7 +68,7 @@ Final_Project/
 ├── qcowrie/                    # Preserved upstream Q-Cowrie repository (MIT License)
 ├── honeypot/
 │   ├── virtual_fs.py           # Sandboxed per-session Debian 11 virtual filesystem
-│   ├── ssh_honeypot.py         # Local AsyncSSH honeypot (binds to 0.0.0.0:22 with --host 0.0.0.0)
+│   ├── ssh_honeypot.py         # Local AsyncSSH honeypot (used for local development/testing)
 │   └── honeyfs_overlay/        # Persistent decoy overlay for Cowrie Docker mounts
 ├── backend/
 │   ├── log_collector.py        # Offset-tracked JSONL reader with deduplication
@@ -152,41 +155,7 @@ This populates `storage/honeypot.db` with 5 sample sessions so the dashboard has
 
 ---
 
-## Running the System
-
-### Option A: Local Execution (Recommended for Safe Testing)
-
-> **Prerequisites:** Complete [Setup & Installation](#setup--installation-manual) first, or run `./setup.sh`.
->
-> ⚠️ **Port 22 requires root privileges.** Run with `sudo` or use `setcap`:
-> ```bash
-> sudo PYTHONPATH=. python -m backend.main --mode daemon --host 0.0.0.0 --port 22
-> # OR
-> sudo setcap 'cap_net_bind_service=+ep' $(which python3)
-> PYTHONPATH=. python -m backend.main --mode daemon --host 0.0.0.0 --port 22
-> ```
-
-1. **Start the live sandboxed SSH honeypot daemon (port 22):**
-   ```bash
-   PYTHONPATH=. python -m backend.main --mode daemon --host 0.0.0.0 --port 22
-   ```
-   Test connecting locally using any SSH client (lab honey credentials: `root`/`toor` or `admin`/`admin`):
-   ```bash
-   ssh -p 22 -o StrictHostKeyChecking=no root@127.0.0.1
-   ```
-
-2. **Launch the Streamlit monitoring dashboard (in a separate terminal):**
-   ```bash
-   streamlit run dashboard/app.py --server.address 0.0.0.0 --server.port 8501
-   ```
-   Open **http://<HOST_IP>:8501** in your browser (or `http://127.0.0.1:8501` locally).
-
-3. **Optional: Tail live Cowrie logs into SQLite** (if running alongside Docker Cowrie):
-   ```bash
-   PYTHONPATH=. python -m backend.main --mode tail
-   ```
-
-### Option B: Docker & Docker Compose Deployment (Cowrie + Backend + Dashboard)
+## Running the System (Docker Only)
 
 > ⚠️ **IMPORTANT: Disable host SSH on port 22 first** (the honeypot binds to host port 22):
 > ```bash
@@ -211,7 +180,6 @@ The repository includes a multi-container [docker-compose.yml](docker-compose.ym
 #### 1. Start the Docker Stack
 Always run from the **repository root** (where `docker-compose.yml` is located):
 ```bash
-cd Dynamic-Honeypot-System
 docker compose -f docker-compose.yml up --build -d
 ```
 *(Prefix with `sudo` if your user is not in the `docker` group.)*
@@ -233,7 +201,7 @@ docker compose exec backend python -m backend.main --mode ingest --logs qcowrie/
 ```
 
 #### 4. View Dashboard & Stop Stack
-- Open **http://<HOST_IP>:8501** in your browser (or `http://127.0.0.1:8501` locally).
+- Open **http://<HOST_IP>:8501** in your browser.
 - Stop containers while preserving `storage/honeypot.db` and `cowrie_logs`:
   ```bash
   docker compose down
