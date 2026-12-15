@@ -6,13 +6,15 @@ An intelligent, modular SSH honeypot system built on [Q-Cowrie](https://github.c
 
 ## 🚀 Quick Start (Automated Setup)
 
-**One-command setup** — runs all prerequisites (venv, dependencies, Q-table pre-training, ML model training, DB init, sample log ingestion):
+**One-command setup** — runs all prerequisites (venv, dependencies, Q-table pre-training, ML model training, DB initialization):
 
 ```bash
 ./setup.sh
 ```
 
-> **Requirements:** Python 3.10+, `git`, `docker`. The script creates `.venv/`, installs deps, pre-trains the Q-Cowrie Q-table (offline MDP), trains the Random Forest on synthetic data, initializes SQLite, and ingests sample logs.
+> **Requirements:** Python 3.10+, `git`, `docker`. The script creates `.venv/`, installs deps, pre-trains the Q-Cowrie Q-table (offline MDP), trains the Random Forest on synthetic data, and initializes SQLite. Sample log ingestion is opt-in with `./setup.sh --demo`. Existing sessions are preserved.
+
+**Dashboard:** Open Live Attack Monitoring → Logins for failed and successful attempts grouped by SSH session. Three failed passwords in one connection can appear as one row with three failures. The refresh control polls SQLite, not the SSH server. Use Attacker Sessions to filter by source IP. After UI changes, rebuild only the dashboard on the VM with `docker compose up -d --build --no-deps dashboard`.
 
 After setup completes, run the system via Docker:
 
@@ -259,6 +261,7 @@ engine = AdaptiveDecisionEngine()
 import json
 print(json.dumps(engine.get_q_table_snapshot(), indent=2))
 "
+```
 
 ---
 

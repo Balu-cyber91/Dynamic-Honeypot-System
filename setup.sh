@@ -58,13 +58,12 @@ db = HoneypotDatabase()
 print('    Database initialized at storage/honeypot.db')
 "
 
-# 6. Ingest sample Cowrie logs (optional but recommended for immediate dashboard data)
-echo "[6/6] Ingesting sample Cowrie logs into SQLite..."
-if [[ -f "qcowrie/data/sample_cowrie.json" ]]; then
+echo "[6/6] Checking demo data preference..."
+if [[ "${1:-}" == "--demo" ]]; then
     PYTHONPATH=. python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json >/dev/null
     echo "    Sample logs ingested (5 sessions)"
 else
-    echo "    Sample log file not found, skipping"
+    echo "    No sample sessions imported. Use ./setup.sh --demo to include them."
 fi
 
 echo ""

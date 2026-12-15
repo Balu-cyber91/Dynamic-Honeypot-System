@@ -8,11 +8,10 @@ evaluated Random Forest metrics.
 
 from __future__ import annotations
 
-import html
 import json
 import os
 import sys
-import time
+import sqlite3
 from pathlib import Path
 
 # Ensure project root is importable when launched via `streamlit run dashboard/app.py`
@@ -25,6 +24,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from dashboard.monitoring import page_live_monitoring, page_overview, table
 from ml_engine.evaluate_model import load_evaluation_report
 from reports.report_generator import generate_honeypot_report
 from storage.database import HoneypotDatabase
@@ -48,484 +48,32 @@ PAGES = [
     "Reports and Analytics",
 ]
 
-# ─── Custom CSS ──────────────────────────────────────────────────────────────
 CUSTOM_CSS = """
 <style>
-/* ─── Theme Variables ─── */
-:root {
-    --bg-primary: #0b1220;
-    --bg-secondary: #111827;
-    --bg-card: #1e293b;
-    --bg-hover: #27344a;
-    --border: #2d3a50;
-    --text-primary: #f1f5f9;
-    --text-secondary: #94a3b8;
-    --text-muted: #64748b;
-    --accent-cyan: #06b6d4;
-    --accent-green: #22c55e;
-    --accent-amber: #f59e0b;
-    --accent-red: #ef4444;
-    --accent-purple: #a855f7;
-    --accent-blue: #3b82f6;
-}
-
-/* ─── Global Overrides ─── */
-.stApp {
-    background: var(--bg-primary);
-    color: var(--text-primary);
-}
-
-[data-testid="stSidebar"] {
-    background: var(--bg-secondary);
-    border-right: 1px solid var(--border);
-}
-
-[data-testid="stSidebar"] .stRadio > label {
-    color: var(--text-primary) !important;
-    font-weight: 500;
-}
-
-[data-testid="stSidebar"] .stRadio [role="radiogroup"] label[data-selected="true"] {
-    background: var(--bg-card);
-    border-left: 3px solid var(--accent-cyan);
-    padding-left: 0.75rem;
-}
-
-/* ─── Header / Title ─── */
-.dashboard-title {
-    font-size: 1.5rem;
-    font-weight: 700;
-    background: linear-gradient(90deg, var(--accent-cyan), var(--accent-blue));
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-    margin-bottom: 0.25rem;
-}
-
-.dashboard-subtitle {
-    color: var(--text-secondary);
-    font-size: 0.875rem;
-    margin-bottom: 1.5rem;
-}
-
-/* ─── Metric Cards ─── */
-.metric-card {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 1.25rem;
-    transition: all 0.2s ease;
-}
-
-.metric-card:hover {
-    border-color: var(--accent-cyan);
-    box-shadow: 0 4px 20px rgba(6, 182, 212, 0.15);
-    transform: translateY(-2px);
-}
-
-.metric-label {
-    color: var(--text-secondary);
-    font-size: 0.75rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    margin-bottom: 0.5rem;
-}
-
-.metric-value {
-    font-size: 2rem;
-    font-weight: 700;
-    color: var(--text-primary);
-    line-height: 1.2;
-}
-
-.metric-delta {
-    font-size: 0.75rem;
-    margin-top: 0.25rem;
-}
-
-.metric-delta.positive { color: var(--accent-green); }
-.metric-delta.negative { color: var(--accent-red); }
-
-/* ─── Section Headers ─── */
-.section-header {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    margin: 1.5rem 0 1rem;
-    padding-bottom: 0.5rem;
-    border-bottom: 1px solid var(--border);
-}
-
-.section-header h2 {
-    margin: 0;
-    font-size: 1.25rem;
-    font-weight: 600;
-}
-
-.section-icon {
-    width: 32px;
-    height: 32px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 8px;
-    background: linear-gradient(135deg, var(--accent-cyan), var(--accent-blue));
-}
-
-/* ─── DataFrames ─── */
-.stDataFrame {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    overflow: hidden;
-}
-
-.stDataFrame [data-testid="stTable"] {
-    background: transparent;
-}
-
-.stDataFrame th {
-    background: var(--bg-secondary) !important;
-    color: var(--text-primary) !important;
-    font-weight: 600;
-    text-transform: uppercase;
-    font-size: 0.7rem;
-    letter-spacing: 0.05em;
-    border-bottom: 2px solid var(--border) !important;
-}
-
-.stDataFrame td {
-    color: var(--text-primary) !important;
-    border-bottom: 1px solid var(--border) !important;
-}
-
-.stDataFrame tr:hover td {
-    background: var(--bg-hover) !important;
-}
-
-/* ─── Styled HTML Tables ─── */
-.table-scroll {
-    width: 100%;
-    overflow-x: auto;
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    margin-bottom: 1rem;
-}
-
-.styled-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.82rem;
-}
-
-.styled-table th {
-    background: var(--bg-secondary);
-    color: var(--text-primary);
-    font-weight: 600;
-    text-transform: uppercase;
-    font-size: 0.7rem;
-    letter-spacing: 0.05em;
-    padding: 0.65rem 0.75rem;
-    text-align: left;
-    border-bottom: 2px solid var(--border);
-    white-space: nowrap;
-}
-
-.styled-table td {
-    color: var(--text-primary);
-    padding: 0.55rem 0.75rem;
-    border-bottom: 1px solid var(--border);
-    vertical-align: middle;
-}
-
-.styled-table tr:hover td {
-    background: var(--bg-hover);
-}
-
-/* ─── Risk Badges ─── */
-.risk-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.25rem 0.625rem;
-    border-radius: 9999px;
-    font-size: 0.7rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.025em;
-}
-
-.risk-critical { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.3); }
-.risk-high { background: rgba(234, 88, 12, 0.2); color: #fdba74; border: 1px solid rgba(234, 88, 12, 0.3); }
-.risk-medium { background: rgba(234, 179, 8, 0.2); color: #fde047; border: 1px solid rgba(234, 179, 8, 0.3); }
-.risk-low { background: rgba(34, 197, 94, 0.2); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.3); }
-
-/* ─── Response Mode Badges ─── */
-.mode-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 0.2rem 0.5rem;
-    border-radius: 6px;
-    font-size: 0.65rem;
-    font-weight: 600;
-    text-transform: uppercase;
-}
-
-.mode-allow { background: rgba(34, 197, 94, 0.2); color: #86efac; }
-.mode-block { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
-.mode-delay { background: rgba(234, 179, 8, 0.2); color: #fde047; }
-.mode-insult { background: rgba(168, 85, 247, 0.2); color: #d8b4fe; }
-
-/* ─── Empty State ─── */
-.empty-state {
-    text-align: center;
-    padding: 3rem 2rem;
-    background: var(--bg-card);
-    border: 1px dashed var(--border);
-    border-radius: 12px;
-    margin: 1rem 0;
-}
-
-.empty-state-icon {
-    font-size: 3rem;
-    margin-bottom: 1rem;
-    opacity: 0.5;
-}
-
-.empty-state-title {
-    font-size: 1.125rem;
-    font-weight: 600;
-    color: var(--text-primary);
-    margin-bottom: 0.5rem;
-}
-
-.empty-state-detail {
-    color: var(--text-secondary);
-    font-size: 0.875rem;
-    max-width: 400px;
-    margin: 0 auto;
-}
-
-/* ─── Buttons ─── */
-.stButton > button {
-    background: linear-gradient(135deg, var(--accent-cyan), var(--accent-blue)) !important;
-    color: var(--bg-primary) !important;
-    border: none !important;
-    border-radius: 8px !important;
-    font-weight: 600 !important;
-    transition: all 0.2s ease !important;
-}
-
-.stButton > button:hover {
-    box-shadow: 0 4px 20px rgba(6, 182, 212, 0.4) !important;
-    transform: translateY(-1px) !important;
-}
-
-.stButton > button[kind="secondary"] {
-    background: var(--bg-card) !important;
-    color: var(--text-primary) !important;
-    border: 1px solid var(--border) !important;
-}
-
-/* ─── Plotly Charts ─── */
-.js-plotly-plot {
-    background: var(--bg-card) !important;
-    border: 1px solid var(--border) !important;
-    border-radius: 12px !important;
-    padding: 1rem !important;
-}
-
-/* ─── Tabs ─── */
-.stTabs [data-baseweb="tab-list"] {
-    gap: 0.5rem;
-    background: var(--bg-secondary);
-    border-radius: 8px;
-    padding: 0.25rem;
-}
-
-.stTabs [data-baseweb="tab"] {
-    background: transparent !important;
-    color: var(--text-secondary) !important;
-    border-radius: 6px !important;
-    font-weight: 500 !important;
-}
-
-.stTabs [aria-selected="true"] {
-    background: var(--bg-card) !important;
-    color: var(--accent-cyan) !important;
-}
-
-/* ─── Selectbox / Multiselect ─── */
-.stSelectbox > div > div,
-.stMultiSelect > div > div {
-    background: var(--bg-card) !important;
-    border: 1px solid var(--border) !important;
-    border-radius: 8px !important;
-    color: var(--text-primary) !important;
-}
-
-/* ─── Expander ─── */
-.streamlit-expanderHeader {
-    background: var(--bg-card) !important;
-    border: 1px solid var(--border) !important;
-    border-radius: 8px !important;
-    color: var(--text-primary) !important;
-}
-
-.streamlit-expanderContent {
-    background: var(--bg-secondary) !important;
-    border: 1px solid var(--border) !important;
-    border-top: none !important;
-    border-radius: 0 0 8px 8px !important;
-}
-
-/* ─── Scrollbar ─── */
-::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-}
-
-::-webkit-scrollbar-track {
-    background: var(--bg-secondary);
-}
-
-::-webkit-scrollbar-thumb {
-    background: var(--border);
-    border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-    background: var(--accent-cyan);
-}
-
-/* ─── Animations ─── */
-@keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.5; }
-}
-
-.live-indicator {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.375rem;
-    font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--accent-green);
-}
-
-.live-dot {
-    width: 8px;
-    height: 8px;
-    background: var(--accent-green);
-    border-radius: 50%;
-    animation: pulse 1.5s ease-in-out infinite;
-}
-
-/* ─── Responsive ─── */
-@media (max-width: 768px) {
-    .metric-value { font-size: 1.5rem; }
-    .section-header h2 { font-size: 1.125rem; }
-}
+.block-container {max-width: 1480px; padding-top: 4rem;}
+[data-testid="stMetric"] {background:#141f2e; border:1px solid #273549;
+    padding:1rem 1.15rem; border-radius:14px; font-variant-numeric:tabular-nums;}
+[data-testid="stMetricLabel"] p {color:#adc1d4; font-size:.83rem;}
+[data-testid="stMetricValue"] {font-size:1.8rem; font-weight:600;}
+[data-testid="stSidebar"] [role="radiogroup"] {gap:.25rem;}
+[data-testid="stSidebar"] [role="radiogroup"] label {padding:.55rem; border-radius:8px;}
+[data-testid="stSidebar"] label:has(input:checked) {background:#203c42; color:#8af0da;}
+[data-testid="stMain"] h1 {font-size:clamp(1.65rem,3vw,2.2rem); letter-spacing:-.04em; padding-bottom:0;}
+[data-testid="stMain"] h3 {font-size:1.1rem; letter-spacing:-.02em;}
 </style>
 """
 
-# ─── Plotly Template ─────────────────────────────────────────────────────────
-PLOTLY_TEMPLATE = {
-    "layout": {
-        "paper_bgcolor": "#1e293b",
-        "plot_bgcolor": "#1e293b",
-        "font": {"color": "#f1f5f9", "family": "Inter, system-ui, sans-serif"},
-        "title": {"font": {"size": 16, "color": "#f1f5f9"}},
-        "xaxis": {
-            "gridcolor": "#2d3a50",
-            "zerolinecolor": "#2d3a50",
-            "linecolor": "#2d3a50",
-            "tickfont": {"color": "#94a3b8", "size": 11},
-            "title": {"font": {"color": "#94a3b8", "size": 12}},
-        },
-        "yaxis": {
-            "gridcolor": "#2d3a50",
-            "zerolinecolor": "#2d3a50",
-            "linecolor": "#2d3a50",
-            "tickfont": {"color": "#94a3b8", "size": 11},
-            "title": {"font": {"color": "#94a3b8", "size": 12}},
-        },
-        "legend": {
-            "bgcolor": "rgba(30, 41, 59, 0.8)",
-            "bordercolor": "#2d3a50",
-            "borderwidth": 1,
-            "font": {"color": "#f1f5f9", "size": 11},
-        },
-        "colorway": ["#06b6d4", "#3b82f6", "#a855f7", "#22c55e", "#f59e0b", "#ef4444", "#ec4899", "#14b8a6"],
-        "hoverlabel": {
-            "bgcolor": "#0b1220",
-            "bordercolor": "#2d3a50",
-            "font": {"color": "#f1f5f9", "size": 12},
-        },
-    }
-}
-
-px.defaults.template = PLOTLY_TEMPLATE
+px.defaults.template = 'plotly_dark'
+px.defaults.color_discrete_sequence = ['#55D6BB', '#75AEFF', '#B39AFF', '#FFAB76', '#FF7585', '#F5CF69', '#84CFED', '#ED99C0', '#ACD88A', '#9EAABB']
 
 
-# ─── Helpers ─────────────────────────────────────────────────────────────────
+def render_empty_state(title: str, detail: str, icon: str = '') -> None:
+    st.info(f'**{title}**\n\n{detail}')
+
+
 def load_df(db: HoneypotDatabase, query: str, params: tuple = ()) -> pd.DataFrame:
     rows = db.fetch_all(query, params)
     return pd.DataFrame(rows) if rows else pd.DataFrame()
-
-
-def render_empty_state(title: str, detail: str, icon: str = "🛡️") -> None:
-    st.markdown(
-        f"""
-        <div class="empty-state">
-            <div class="empty-state-icon">{icon}</div>
-            <div class="empty-state-title">{title}</div>
-            <div class="empty-state-detail">{detail}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def metric_card(label: str, value: str, delta: str | None = None, delta_type: str = "positive") -> str:
-    delta_html = ""
-    if delta:
-        delta_html = f'<div class="metric-delta {delta_type}">{delta}</div>'
-    return f"""
-    <div class="metric-card">
-        <div class="metric-label">{label}</div>
-        <div class="metric-value">{value}</div>
-        {delta_html}
-    </div>
-    """
-
-
-def section_header(icon: str, title: str) -> None:
-    st.markdown(
-        f"""
-        <div class="section-header">
-            <div class="section-icon">{icon}</div>
-            <h2>{title}</h2>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def risk_badge(risk: object) -> str:
-    risk_str = "Low" if risk is None or (isinstance(risk, float) and pd.isna(risk)) else str(risk).strip()
-    if not risk_str or risk_str.lower() == "none":
-        risk_str = "Low"
-    risk_lower = risk_str.lower()
-    cls = f"risk-{risk_lower}" if risk_lower in ("critical", "high", "medium", "low") else "risk-low"
-    return f'<span class="risk-badge {cls}">{html.escape(risk_str.capitalize())}</span>'
-
-
-def mode_badge(mode: object) -> str:
-    mode_str = "ALLOW" if mode is None or (isinstance(mode, float) and pd.isna(mode)) else str(mode).strip()
-    mode_lower = mode_str.lower()
-    cls = f"mode-{mode_lower}" if mode_lower in ("allow", "block", "delay", "insult") else "mode-allow"
-    return f'<span class="mode-badge {cls}">{html.escape(mode_str.upper())}</span>'
 
 
 def _fmt_pct(val: object) -> str:
@@ -540,211 +88,9 @@ def _fmt_float(val: object, decimals: int = 1, suffix: str = "", prefix: str = "
     return f"{prefix}{float(val):.{decimals}f}{suffix}"
 
 
-def render_html_table(df: pd.DataFrame, html_cols: set[str] | None = None, max_rows: int = 100) -> None:
-    """Safely renders a DataFrame as an HTML table, escaping all non-badge cells."""
-    if df.empty:
-        return
-    trusted_cols = html_cols or set()
-    safe_df = df.head(max_rows).copy()
-    for col in safe_df.columns:
-        if col not in trusted_cols:
-            safe_df[col] = safe_df[col].apply(
-                lambda v: "" if v is None or (isinstance(v, float) and pd.isna(v)) else html.escape(str(v))
-            )
-    table_html = safe_df.to_html(escape=False, index=False, classes="styled-table")
-    st.markdown(f'<div class="table-scroll">{table_html}</div>', unsafe_allow_html=True)
-
-
-# ─── Page Functions ──────────────────────────────────────────────────────────
-
-def page_overview(db: HoneypotDatabase) -> None:
-    st.markdown('<div class="dashboard-title">AI-Driven Dynamic Honeypot</div>', unsafe_allow_html=True)
-    st.markdown('<div class="dashboard-subtitle">Q-Cowrie + Random Forest + SQLite | Real-time Threat Intelligence</div>', unsafe_allow_html=True)
-
-    # Live indicator
-    st.markdown('<div class="live-indicator"><span class="live-dot"></span>LIVE MONITORING</div>', unsafe_allow_html=True)
-
-    metrics = db.get_overview_metrics()
-
-    # ─── Metric Cards Row 1 ───
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        st.markdown(metric_card("Total Sessions", f"{metrics['total_sessions']:,}"), unsafe_allow_html=True)
-    with c2:
-        st.markdown(metric_card("Unique Attacker IPs", f"{metrics['unique_attacker_ips']:,}"), unsafe_allow_html=True)
-    with c3:
-        st.markdown(metric_card("Executed Commands", f"{metrics['total_commands']:,}"), unsafe_allow_html=True)
-    with c4:
-        st.markdown(metric_card("Cumulative Q-Reward", f"{metrics['total_q_reward']:.1f}"), unsafe_allow_html=True)
-
-    # ─── Metric Cards Row 2 ───
-    c5, c6, c7, c8 = st.columns(4)
-    with c5:
-        st.markdown(metric_card("ML Predictions", f"{metrics['total_predictions']:,}"), unsafe_allow_html=True)
-    with c6:
-        st.markdown(metric_card("Avg ML Confidence", f"{metrics['avg_confidence']:.1%}"), unsafe_allow_html=True)
-    with c7:
-        st.markdown(metric_card("Q-Learning Decisions", f"{metrics['total_q_decisions']:,}"), unsafe_allow_html=True)
-    with c8:
-        st.markdown(metric_card("Adaptive Responses", f"{metrics['total_adaptive_responses']:,}"), unsafe_allow_html=True)
-
-    st.markdown("<br>", unsafe_allow_html=True)
-
-    # ─── Charts ───
-    sessions_df = load_df(
-        db,
-        """
-        SELECT session_id, src_ip, start_time, total_commands, predicted_category,
-               risk_level, prediction_confidence, q_state, total_reward
-        FROM sessions ORDER BY start_time DESC
-        """,
-    )
-
-    if sessions_df.empty:
-        render_empty_state(
-            "No Honeypot Sessions Recorded",
-            "Start the honeypot daemon or ingest Cowrie JSON logs via `python -m backend.main --mode ingest --logs <logfile>` to populate analytics.",
-            "📊",
-        )
-        return
-
-    col_left, col_right = st.columns([1.2, 1])
-
-    with col_left:
-        section_header("📊", "Sessions by Predicted Attack Category")
-        cat_counts = sessions_df["predicted_category"].value_counts().reset_index()
-        cat_counts.columns = ["Attack Category", "Sessions"]
-        fig_cat = px.bar(
-            cat_counts,
-            x="Attack Category",
-            y="Sessions",
-            color="Attack Category",
-            text="Sessions",
-        )
-        fig_cat.update_traces(textposition="outside", textfont_size=11)
-        fig_cat.update_layout(
-            showlegend=False,
-            xaxis_tickangle=-30,
-            margin=dict(l=40, r=20, t=40, b=80),
-            height=380,
-        )
-        st.plotly_chart(fig_cat, width='stretch')
-
-    with col_right:
-        section_header("⚠️", "Risk Level Distribution")
-        risk_counts = sessions_df["risk_level"].fillna("Low").value_counts().reset_index()
-        risk_counts.columns = ["Risk Level", "Sessions"]
-        risk_order = ["Critical", "High", "Medium", "Low"]
-        risk_counts["Risk Level"] = risk_counts["Risk Level"].where(
-            risk_counts["Risk Level"].isin(risk_order), "Low"
-        )
-        risk_counts = risk_counts.groupby("Risk Level", as_index=False)["Sessions"].sum()
-        risk_counts["Risk Level"] = pd.Categorical(risk_counts["Risk Level"], categories=risk_order, ordered=True)
-        risk_counts = risk_counts.sort_values("Risk Level").reset_index(drop=True)
-
-        fig_risk = px.pie(
-            risk_counts,
-            names="Risk Level",
-            values="Sessions",
-            color="Risk Level",
-            color_discrete_map={
-                "Critical": "#ef4444",
-                "High": "#f97316",
-                "Medium": "#eab308",
-                "Low": "#22c55e",
-            },
-            hole=0.55,
-        )
-        fig_risk.update_traces(
-            textposition="inside",
-            textinfo="percent+label",
-            textfont_size=12,
-            pull=[0.05 if i == 0 else 0 for i in range(len(risk_counts))],
-        )
-        fig_risk.update_layout(
-            showlegend=False,
-            margin=dict(l=20, r=20, t=40, b=20),
-            height=380,
-            annotations=[dict(text="RISK", x=0.5, y=0.5, font=dict(size=16, weight=700, color="#94a3b8"), showarrow=False)],
-        )
-        st.plotly_chart(fig_risk, width='stretch')
-
-    # ─── Recent Sessions Table ───
-    section_header("🕐", "Recent Attacker Sessions")
-    display_df = sessions_df.head(15).copy()
-    display_df["risk_level"] = display_df["risk_level"].apply(risk_badge)
-    display_df["prediction_confidence"] = display_df["prediction_confidence"].apply(_fmt_pct)
-    display_df["total_reward"] = display_df["total_reward"].apply(lambda x: _fmt_float(x, 1, prefix="+"))
-    render_html_table(display_df, html_cols={"risk_level"})
-
-
-def page_live_monitoring(db: HoneypotDatabase) -> None:
-    st.markdown('<div class="dashboard-title">Live Attack Monitoring</div>', unsafe_allow_html=True)
-    st.markdown('<div class="dashboard-subtitle">Real-time command stream and adaptive deception responses</div>', unsafe_allow_html=True)
-    st.markdown('<div class="live-indicator"><span class="live-dot"></span>STREAMING</div>', unsafe_allow_html=True)
-
-    recent_cmds = load_df(
-        db,
-        """
-        SELECT c.timestamp, c.session_id, c.src_ip, c.command_text, c.qcowrie_state,
-               c.technique_id, c.is_malicious_indicator,
-               s.predicted_category, s.risk_level
-        FROM commands c
-        LEFT JOIN sessions s ON c.session_id = s.session_id
-        ORDER BY c.command_id DESC LIMIT 100
-        """,
-    )
-    recent_resp = load_df(
-        db,
-        """
-        SELECT timestamp, session_id, src_ip, command_text, response_mode,
-               deception_strategy, description
-        FROM adaptive_responses ORDER BY response_id DESC LIMIT 50
-        """,
-    )
-
-    if recent_cmds.empty and recent_resp.empty:
-        render_empty_state(
-            "No Live Attack Events",
-            "Once attackers connect or Cowrie logs are ingested, real-time commands and adaptive responses will appear here.",
-            "📡",
-        )
-        return
-
-    # Auto-refresh toggle
-    col_refresh, col_count = st.columns([1, 3])
-    with col_refresh:
-        auto_refresh = st.checkbox("Auto-refresh (5s)", value=False)
-    with col_count:
-        st.caption(f"Commands: {len(recent_cmds)} | Responses: {len(recent_resp)}")
-
-    # ─── Command Stream ───
-    section_header("⌨️", "Recent Command Stream")
-    if not recent_cmds.empty:
-        cmd_display = recent_cmds.copy()
-        cmd_display["risk_level"] = cmd_display["risk_level"].apply(risk_badge)
-        cmd_display["is_malicious_indicator"] = cmd_display["is_malicious_indicator"].apply(
-            lambda x: "🔴 MALICIOUS" if x else "✅ Clean"
-        )
-        render_html_table(cmd_display, html_cols={"risk_level"})
-    else:
-        st.caption("No command executions recorded (login-only sessions may still appear below).")
-
-    # ─── Adaptive Responses ───
-    section_header("🛡️", "Latest Adaptive Deception Actions")
-    if not recent_resp.empty:
-        resp_display = recent_resp.copy()
-        resp_display["response_mode"] = resp_display["response_mode"].apply(mode_badge)
-        render_html_table(resp_display, html_cols={"response_mode"})
-
-    if auto_refresh:
-        time.sleep(5)
-        st.rerun()
-
-
 def page_attacker_sessions(db: HoneypotDatabase) -> None:
-    st.markdown('<div class="dashboard-title">Attacker Sessions</div>', unsafe_allow_html=True)
-    st.markdown('<div class="dashboard-subtitle">Detailed session analysis with commands, Q-learning transitions, and responses</div>', unsafe_allow_html=True)
+    st.title('Attacker Sessions')
+    st.caption('Detailed session analysis with commands, Q-learning transitions, and responses')
 
     sessions_df = load_df(
         db,
@@ -778,16 +124,16 @@ def page_attacker_sessions(db: HoneypotDatabase) -> None:
         st.metric("Total Commands", int(filtered["total_commands"].sum()))
 
     # Session table
-    section_header("📋", "Session List")
-    display_df = filtered.copy()
-    display_df["risk_level"] = display_df["risk_level"].apply(risk_badge)
+    st.subheader("Session List")
+    priority = ['src_ip', 'failed_logins', 'success_logins', 'total_commands', 'risk_level', 'predicted_category']
+    display_df = filtered[priority + [c for c in filtered if c not in priority]].copy()
     display_df["prediction_confidence"] = display_df["prediction_confidence"].apply(_fmt_pct)
     display_df["duration_seconds"] = display_df["duration_seconds"].apply(lambda x: _fmt_float(x, 1, suffix="s"))
     display_df["total_reward"] = display_df["total_reward"].apply(lambda x: _fmt_float(x, 1, prefix="+"))
-    render_html_table(display_df, html_cols={"risk_level"})
+    table(display_df)
 
     # Session Detail
-    section_header("🔍", "Session Detail Inspector")
+    st.subheader("Session Detail Inspector")
     selected_id = st.selectbox("Select Session", options=filtered["session_id"].tolist(), index=0 if len(filtered) > 0 else None)
     if selected_id:
         cmds = load_df(
@@ -818,7 +164,7 @@ def page_attacker_sessions(db: HoneypotDatabase) -> None:
             (selected_id,),
         )
 
-        tab1, tab2, tab3 = st.tabs(["⌨️ Commands", "🧠 Q-Learning Transitions", "🛡️ Adaptive Responses"])
+        tab1, tab2, tab3 = st.tabs(["Commands", "Q-Learning", "Responses"])
 
         with tab1:
             if cmds.empty:
@@ -828,7 +174,7 @@ def page_attacker_sessions(db: HoneypotDatabase) -> None:
                 cmd_display["is_malicious_indicator"] = cmd_display["is_malicious_indicator"].apply(
                     lambda x: "🔴" if x else "✅"
                 )
-                render_html_table(cmd_display)
+                table(cmd_display)
 
         with tab2:
             if decs.empty:
@@ -838,20 +184,19 @@ def page_attacker_sessions(db: HoneypotDatabase) -> None:
                 dec_display["q_value_before"] = dec_display["q_value_before"].apply(lambda x: _fmt_float(x, 3))
                 dec_display["q_value_after"] = dec_display["q_value_after"].apply(lambda x: _fmt_float(x, 3))
                 dec_display["reward"] = dec_display["reward"].apply(lambda x: _fmt_float(x, 1, prefix="+"))
-                render_html_table(dec_display)
+                table(dec_display)
 
         with tab3:
             if resps.empty:
                 render_empty_state("No Responses", "No adaptive responses recorded.", "🛡️")
             else:
                 resp_display = resps.copy()
-                resp_display["response_mode"] = resp_display["response_mode"].apply(mode_badge)
-                render_html_table(resp_display, html_cols={"response_mode"})
+                table(resp_display)
 
 
 def page_attack_classification(db: HoneypotDatabase) -> None:
-    st.markdown('<div class="dashboard-title">Attack Classification</div>', unsafe_allow_html=True)
-    st.markdown('<div class="dashboard-subtitle">ML prediction analysis with confidence distributions and category breakdowns</div>', unsafe_allow_html=True)
+    st.title('Attack Classification')
+    st.caption('ML prediction analysis with confidence distributions and category breakdowns')
 
     preds_df = load_df(
         db,
@@ -874,7 +219,7 @@ def page_attack_classification(db: HoneypotDatabase) -> None:
         st.metric("Avg Confidence", f"{preds_df['confidence'].mean():.1%}")
     with c3:
         low_conf = preds_df["is_low_confidence"].sum()
-        st.metric("Low Confidence", int(low_conf), delta=f"{low_conf/len(preds_df):.1%}" if len(preds_df) > 0 else "0%")
+        st.metric("Low Confidence", int(low_conf))
     with c4:
         high_risk = (preds_df["risk_level"].isin(["Critical", "High"])).sum()
         st.metric("High/Critical Risk", int(high_risk))
@@ -883,7 +228,7 @@ def page_attack_classification(db: HoneypotDatabase) -> None:
     col1, col2 = st.columns(2)
 
     with col1:
-        section_header("📈", "ML Prediction Confidence Distribution")
+        st.subheader("ML Prediction Confidence Distribution")
         fig_conf = px.histogram(
             preds_df,
             x="confidence",
@@ -892,10 +237,10 @@ def page_attack_classification(db: HoneypotDatabase) -> None:
             marginal="box",
         )
         fig_conf.update_layout(height=400, bargap=0.1)
-        st.plotly_chart(fig_conf, width='stretch')
+        st.plotly_chart(fig_conf)
 
     with col2:
-        section_header("📊", "Predictions by Category and Risk Level")
+        st.subheader("Predictions by Category and Risk Level")
         summary = (
             preds_df.groupby(["predicted_category", "risk_level"], as_index=False)
             .agg(count=("prediction_id", "count"), avg_confidence=("confidence", "mean"))
@@ -915,10 +260,10 @@ def page_attack_classification(db: HoneypotDatabase) -> None:
         )
         fig_sun.update_traces(textposition="outside")
         fig_sun.update_layout(height=400, xaxis_tickangle=-30)
-        st.plotly_chart(fig_sun, width='stretch')
+        st.plotly_chart(fig_sun)
 
     # Confidence vs Risk scatter
-    section_header("🎯", "Confidence vs Risk Analysis")
+    st.subheader("Confidence vs Risk Analysis")
     fig_scatter = px.scatter(
         preds_df,
         x="confidence",
@@ -929,20 +274,19 @@ def page_attack_classification(db: HoneypotDatabase) -> None:
         category_orders={"risk_level": ["Low", "Medium", "High", "Critical"]},
     )
     fig_scatter.update_layout(height=400)
-    st.plotly_chart(fig_scatter, width='stretch')
+    st.plotly_chart(fig_scatter)
 
     # Prediction Records
-    section_header("📋", "Prediction Records")
+    st.subheader("Prediction Records")
     display_df = preds_df.copy()
-    display_df["risk_level"] = display_df["risk_level"].apply(risk_badge)
     display_df["confidence"] = display_df["confidence"].apply(_fmt_pct)
     display_df["is_low_confidence"] = display_df["is_low_confidence"].apply(lambda x: "⚠️ LOW" if x else "✅ OK")
-    render_html_table(display_df, html_cols={"risk_level"})
+    table(display_df)
 
 
 def page_ml_performance(db: HoneypotDatabase) -> None:
-    st.markdown('<div class="dashboard-title">Machine Learning Performance</div>', unsafe_allow_html=True)
-    st.markdown('<div class="dashboard-subtitle">Random Forest classifier evaluation on held-out test split</div>', unsafe_allow_html=True)
+    st.title('Machine Learning Performance')
+    st.caption('Random Forest classifier evaluation on held-out test split')
 
     metrics = load_evaluation_report(DEFAULT_METRICS_PATH)
     if not metrics:
@@ -956,13 +300,13 @@ def page_ml_performance(db: HoneypotDatabase) -> None:
     # Top metrics
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        st.markdown(metric_card("Accuracy", f"{metrics['accuracy']:.2%}"), unsafe_allow_html=True)
+        st.metric("Accuracy", f"{metrics['accuracy']:.2%}")
     with c2:
-        st.markdown(metric_card("Weighted Precision", f"{metrics['precision_weighted']:.2%}"), unsafe_allow_html=True)
+        st.metric("Weighted Precision", f"{metrics['precision_weighted']:.2%}")
     with c3:
-        st.markdown(metric_card("Weighted Recall", f"{metrics['recall_weighted']:.2%}"), unsafe_allow_html=True)
+        st.metric("Weighted Recall", f"{metrics['recall_weighted']:.2%}")
     with c4:
-        st.markdown(metric_card("Weighted F1-Score", f"{metrics['f1_weighted']:.2%}"), unsafe_allow_html=True)
+        st.metric("Weighted F1-Score", f"{metrics['f1_weighted']:.2%}")
 
     st.caption(
         f"Dataset: `{metrics.get('dataset_path', 'N/A')}` | "
@@ -972,7 +316,7 @@ def page_ml_performance(db: HoneypotDatabase) -> None:
     )
 
     # Confusion Matrix
-    section_header("🔢", "Confusion Matrix (Held-Out Test Split)")
+    st.subheader("Confusion Matrix (Held-Out Test Split)")
     labels = metrics["labels"]
     cm = metrics["confusion_matrix"]
     fig_cm = px.imshow(
@@ -985,13 +329,13 @@ def page_ml_performance(db: HoneypotDatabase) -> None:
         aspect="auto",
     )
     fig_cm.update_layout(height=580, coloraxis_showscale=False)
-    st.plotly_chart(fig_cm, width='stretch')
+    st.plotly_chart(fig_cm)
 
     # Per-class metrics & Feature Importance
     col_a, col_b = st.columns(2)
 
     with col_a:
-        section_header("📋", "Per-Class Evaluation Metrics")
+        st.subheader("Per-Class Evaluation Metrics")
         report = metrics.get("classification_report", {})
         per_class = [
             {
@@ -1004,10 +348,10 @@ def page_ml_performance(db: HoneypotDatabase) -> None:
             for lbl in labels
         ]
         pc_df = pd.DataFrame(per_class)
-        render_html_table(pc_df)
+        table(pc_df)
 
     with col_b:
-        section_header("⭐", "Top 12 Feature Importances")
+        st.subheader("Top 12 Feature Importances")
         importances = metrics.get("feature_importances", {})
         if importances:
             imp_df = pd.DataFrame(
@@ -1026,12 +370,12 @@ def page_ml_performance(db: HoneypotDatabase) -> None:
                 height=500,
                 margin=dict(l=160, r=20, t=40, b=40),
             )
-            st.plotly_chart(fig_imp, width='stretch')
+            st.plotly_chart(fig_imp)
 
 
 def page_q_learning_analysis(db: HoneypotDatabase) -> None:
-    st.markdown('<div class="dashboard-title">Q-Learning Analysis</div>', unsafe_allow_html=True)
-    st.markdown('<div class="dashboard-subtitle">Q-Cowrie Q-table heatmap, policy visualization, and runtime decision log</div>', unsafe_allow_html=True)
+    st.title('Q-Learning Analysis')
+    st.caption('Q-Cowrie Q-table heatmap, policy visualization, and runtime decision log')
 
     q_path = Path(DEFAULT_Q_TABLE_PATH)
     if q_path.exists():
@@ -1044,7 +388,7 @@ def page_q_learning_analysis(db: HoneypotDatabase) -> None:
         states = q_data.get("state_labels", [])
         actions = q_data.get("action_labels", [])
         if q_matrix and states and actions:
-            section_header("🔥", "Learned Q-Table Heatmap Q(State, Action)")
+            st.subheader("Learned Q-Table Heatmap Q(State, Action)")
             fig_q = px.imshow(
                 q_matrix,
                 x=actions,
@@ -1055,16 +399,16 @@ def page_q_learning_analysis(db: HoneypotDatabase) -> None:
                 aspect="auto",
             )
             fig_q.update_layout(height=450)
-            st.plotly_chart(fig_q, width='stretch')
+            st.plotly_chart(fig_q)
 
             # Optimal Policy
-            section_header("🎯", "Optimal Policy π*(s) = argmaxₐ Q(s, a)")
+            st.subheader("Optimal Policy π*(s) = argmaxₐ Q(s, a)")
             policy = q_data.get("optimal_policy", {})
             if policy:
                 policy_df = pd.DataFrame(
                     [{"State": s, "Optimal Action": a} for s, a in policy.items()]
                 )
-                render_html_table(policy_df)
+                table(policy_df)
     else:
         st.warning(f"Q-table file not found at `{q_path}`.")
 
@@ -1102,25 +446,25 @@ def page_q_learning_analysis(db: HoneypotDatabase) -> None:
     col1, col2 = st.columns(2)
 
     with col1:
-        section_header("📊", "Selected Action Distribution")
+        st.subheader("Selected Action Distribution")
         act_dist = q_df["selected_action"].value_counts().reset_index()
         act_dist.columns = ["Selected Action", "Count"]
         fig_act = px.bar(act_dist, x="Selected Action", y="Count", color="Selected Action", text="Count")
         fig_act.update_traces(textposition="outside")
         fig_act.update_layout(showlegend=False, height=350)
-        st.plotly_chart(fig_act, width='stretch')
+        st.plotly_chart(fig_act)
 
     with col2:
-        section_header("🔄", "Observed MITRE Q-State Distribution")
+        st.subheader("Observed MITRE Q-State Distribution")
         state_dist = q_df["next_state"].value_counts().reset_index()
         state_dist.columns = ["Q-State", "Transitions"]
         fig_st = px.pie(state_dist, names="Q-State", values="Transitions", hole=0.4)
         fig_st.update_traces(textposition="inside", textinfo="percent+label")
         fig_st.update_layout(height=350, showlegend=False)
-        st.plotly_chart(fig_st, width='stretch')
+        st.plotly_chart(fig_st)
 
     # State Transition Sankey (bipartite From -> To nodes prevents self-loop cycles)
-    section_header("🔗", "State Transition Flow")
+    st.subheader("State Transition Flow")
     if len(q_df) > 1:
         transitions = q_df.groupby(["previous_state", "next_state"]).size().reset_index(name="count")
         src_labels = sorted({f"From: {s}" for s in transitions["previous_state"]})
@@ -1143,20 +487,20 @@ def page_q_learning_analysis(db: HoneypotDatabase) -> None:
             ),
         )])
         fig_sankey.update_layout(height=400, font=dict(color="#f1f5f9", size=11))
-        st.plotly_chart(fig_sankey, width='stretch')
+        st.plotly_chart(fig_sankey)
 
     # Decision Log
-    section_header("📋", "Q-Learning Decision Log")
+    st.subheader("Q-Learning Decision Log")
     display_df = q_df.copy()
     display_df["reward"] = display_df["reward"].apply(lambda x: _fmt_float(x, 1, prefix="+"))
     display_df["q_value_before"] = display_df["q_value_before"].apply(lambda x: _fmt_float(x, 3))
     display_df["q_value_after"] = display_df["q_value_after"].apply(lambda x: _fmt_float(x, 3))
-    render_html_table(display_df)
+    table(display_df)
 
 
 def page_dynamic_deception(db: HoneypotDatabase) -> None:
-    st.markdown('<div class="dashboard-title">Dynamic Deception Activity</div>', unsafe_allow_html=True)
-    st.markdown('<div class="dashboard-subtitle">Adaptive filesystem mutations, shell responses, and deception strategies</div>', unsafe_allow_html=True)
+    st.title('Dynamic Deception Activity')
+    st.caption('Adaptive filesystem mutations, shell responses, and deception strategies')
 
     resp_df = load_df(
         db,
@@ -1195,36 +539,35 @@ def page_dynamic_deception(db: HoneypotDatabase) -> None:
     col1, col2 = st.columns(2)
 
     with col1:
-        section_header("🎮", "Q-Cowrie Response Modes Applied")
+        st.subheader("Q-Cowrie Response Modes Applied")
         mode_counts = resp_df["response_mode"].value_counts().reset_index()
         mode_counts.columns = ["Response Mode", "Count"]
         fig_m = px.bar(mode_counts, x="Response Mode", y="Count", color="Response Mode", text="Count")
         fig_m.update_traces(textposition="outside")
         fig_m.update_layout(showlegend=False, height=350)
-        st.plotly_chart(fig_m, width='stretch')
+        st.plotly_chart(fig_m)
 
     with col2:
-        section_header("🎯", "Adaptive Deception Strategies Triggered")
+        st.subheader("Adaptive Deception Strategies Triggered")
         strat_counts = resp_df["deception_strategy"].value_counts().reset_index()
         strat_counts.columns = ["Strategy", "Count"]
         fig_s = px.bar(strat_counts, x="Count", y="Strategy", orientation="h", text="Count")
         fig_s.update_traces(textposition="outside")
         fig_s.update_layout(height=350, yaxis=dict(autorange="reversed"))
-        st.plotly_chart(fig_s, width='stretch')
+        st.plotly_chart(fig_s)
 
     # Response History
-    section_header("📋", "Adaptive Response History")
+    st.subheader("Adaptive Response History")
     display_df = resp_df.copy()
-    display_df["response_mode"] = display_df["response_mode"].apply(mode_badge)
     display_df["delay_seconds"] = display_df["delay_seconds"].apply(lambda x: _fmt_float(x, 2, suffix="s"))
     display_df["applies_to_active_session"] = display_df["applies_to_active_session"].apply(lambda x: "✅" if x else "❌")
     display_df["requires_new_cowrie_session"] = display_df["requires_new_cowrie_session"].apply(lambda x: "✅" if x else "❌")
-    render_html_table(display_df, html_cols={"response_mode"})
+    table(display_df)
 
 
 def page_attack_timeline(db: HoneypotDatabase) -> None:
-    st.markdown('<div class="dashboard-title">Attack Timeline</div>', unsafe_allow_html=True)
-    st.markdown('<div class="dashboard-subtitle">Chronological attacker activity with MITRE ATT&CK mapping</div>', unsafe_allow_html=True)
+    st.title('Attack Timeline')
+    st.caption('Chronological attacker activity with MITRE ATT&CK mapping')
 
     timeline_df = load_df(
         db,
@@ -1254,7 +597,7 @@ def page_attack_timeline(db: HoneypotDatabase) -> None:
     valid = timeline_df.dropna(subset=["parsed_ts"]).copy()
 
     if not valid.empty:
-        section_header("📈", "Chronological Attacker Activity Timeline")
+        st.subheader("Chronological Attacker Activity Timeline")
         fig_tl = px.scatter(
             valid,
             x="parsed_ts",
@@ -1265,10 +608,10 @@ def page_attack_timeline(db: HoneypotDatabase) -> None:
         )
         fig_tl.update_traces(marker=dict(size=10, opacity=0.8, line=dict(width=1, color="#0b1220")))
         fig_tl.update_layout(height=500, hovermode="closest")
-        st.plotly_chart(fig_tl, width='stretch')
+        st.plotly_chart(fig_tl)
 
         # Timeline by session
-        section_header("🔄", "Attack Progression by Session")
+        st.subheader("Attack Progression by Session")
         session_order = valid.groupby("session_id")["parsed_ts"].min().sort_values().index.tolist()
         valid["session_id"] = pd.Categorical(valid["session_id"], categories=session_order, ordered=True)
 
@@ -1282,38 +625,36 @@ def page_attack_timeline(db: HoneypotDatabase) -> None:
         )
         fig_sessions.update_traces(marker=dict(size=10, opacity=0.8))
         fig_sessions.update_layout(height=400, yaxis=dict(autorange="reversed"))
-        st.plotly_chart(fig_sessions, width='stretch')
+        st.plotly_chart(fig_sessions)
 
     # Event Table
-    section_header("📋", "Chronological Event Table")
+    st.subheader("Chronological Event Table")
     display_df = timeline_df.drop(columns=["parsed_ts"], errors="ignore").copy()
-    display_df["risk_level"] = display_df["risk_level"].apply(risk_badge)
-    render_html_table(display_df, html_cols={"risk_level"})
+    table(display_df)
 
 
 def page_reports_and_analytics(db: HoneypotDatabase) -> None:
-    st.markdown('<div class="dashboard-title">Reports and Analytics</div>', unsafe_allow_html=True)
-    st.markdown('<div class="dashboard-subtitle">Generate PDF security reports and view system audit events</div>', unsafe_allow_html=True)
+    st.title('Reports and Analytics')
+    st.caption('Generate PDF security reports and view system audit events')
 
     metrics = db.get_overview_metrics()
 
     # Summary Cards
     c1, c2, c3 = st.columns(3)
     with c1:
-        st.markdown(metric_card("Total Sessions", f"{metrics['total_sessions']:,}"), unsafe_allow_html=True)
+        st.metric("Total Sessions", f"{metrics['total_sessions']:,}")
     with c2:
-        st.markdown(metric_card("Unique Attacker IPs", f"{metrics['unique_attacker_ips']:,}"), unsafe_allow_html=True)
+        st.metric("Unique Attacker IPs", f"{metrics['unique_attacker_ips']:,}")
     with c3:
-        st.markdown(metric_card("Executed Commands", f"{metrics['total_commands']:,}"), unsafe_allow_html=True)
+        st.metric("Executed Commands", f"{metrics['total_commands']:,}")
 
-    st.markdown("<br>", unsafe_allow_html=True)
 
     # PDF Generation
-    section_header("📄", "Security Report Generation")
+    st.subheader("Security Report Generation")
     col_gen, col_dl = st.columns([1, 2])
 
     with col_gen:
-        if st.button("Generate Security PDF Report", type="primary", width='stretch'):
+        if st.button("Generate Security PDF Report", type="primary"):
             with st.spinner("Generating PDF report..."):
                 out_path = generate_honeypot_report(
                     db=db,
@@ -1331,13 +672,12 @@ def page_reports_and_analytics(db: HoneypotDatabase) -> None:
                     data=fh.read(),
                     file_name=report_file.name,
                     mime="application/pdf",
-                    width='stretch',
                 )
         else:
             st.info("No report generated yet. Click 'Generate Security PDF Report' to create one.")
 
     # System Events
-    section_header("📋", "System Audit Events")
+    st.subheader("System Audit Events")
     sys_events = load_df(
         db,
         "SELECT event_id, timestamp, component, severity, message FROM system_events ORDER BY event_id DESC LIMIT 50",
@@ -1346,23 +686,8 @@ def page_reports_and_analytics(db: HoneypotDatabase) -> None:
     if sys_events.empty:
         render_empty_state("No System Events", "No system audit events recorded yet.", "📝")
     else:
-        sev_colors = {
-            "INFO": "#06b6d4",
-            "WARNING": "#f59e0b",
-            "ERROR": "#ef4444",
-            "CRITICAL": "#a855f7",
-        }
-        display_events = sys_events.copy()
-        display_events["severity"] = display_events["severity"].apply(
-            lambda s: (
-                f'<span style="color:{sev_colors.get(str(s), "#94a3b8")};font-weight:600;">'
-                f'{html.escape(str(s))}</span>'
-            )
-        )
-        render_html_table(display_events, html_cols={"severity"})
+        table(sys_events)
 
-
-# ─── Main ────────────────────────────────────────────────────────────────────
 
 def main() -> None:
     st.set_page_config(
@@ -1375,42 +700,18 @@ def main() -> None:
     # Inject custom CSS
     st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
-    # Sidebar
     with st.sidebar:
-        st.markdown(
-            """
-            <div style="text-align:center;padding:1rem 0;border-bottom:1px solid #2d3a50;margin-bottom:1rem;">
-                <div style="font-size:1.5rem;font-weight:700;background:linear-gradient(90deg,#06b6d4,#3b82f6);-webkit-background-clip:text;-webkit-text-fill-color:transparent;">Q-Cowrie</div>
-                <div style="color:#94a3b8;font-size:0.75rem;margin-top:0.25rem;">AI Honeypot Dashboard</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        st.subheader('Q-Cowrie')
+        st.caption('SSH  /  SECURITY CONSOLE')
+        page = st.radio('Navigation', PAGES, label_visibility='collapsed')
+        st.divider()
+        st.button('Refresh data')
+        st.caption('Cowrie logs · SQLite analytics')
 
-        db_path = st.text_input("SQLite Database Path", value=DEFAULT_DB_PATH)
-        page = st.radio("Navigation", PAGES, label_visibility="collapsed")
-
-        st.markdown("<hr style='border-color:#2d3a50;margin:1rem 0;'>", unsafe_allow_html=True)
-
-        if st.button("Refresh Data", width='stretch'):
-            st.rerun()
-
-        # Quick stats in sidebar
-        db: HoneypotDatabase | None = None
-        db_error: str | None = None
-        try:
-            db = HoneypotDatabase(db_path=db_path, schema_path=str(PROJECT_ROOT / "storage/schema.sql"))
-            metrics = db.get_overview_metrics()
-            st.caption(f"Sessions: {metrics['total_sessions']} | IPs: {metrics['unique_attacker_ips']} | CMDS: {metrics['total_commands']}")
-        except Exception as exc:
-            db_error = str(exc)
-            st.caption("Database not connected")
-
-        st.markdown("<hr style='border-color:#2d3a50;margin:1rem 0;'>", unsafe_allow_html=True)
-        st.caption("v1.0.0 | Q-Cowrie + Random Forest + SQLite")
-
-    if db is None:
-        st.error(f"Unable to connect to SQLite database at `{db_path}`: {db_error}")
+    try:
+        db = HoneypotDatabase(db_path=DEFAULT_DB_PATH, schema_path=PROJECT_ROOT / 'storage/schema.sql')
+    except (OSError, sqlite3.Error):
+        st.error('Cannot open the dashboard database. Check DATABASE_PATH and storage permissions.')
         return
 
     # Route to page
@@ -1426,7 +727,10 @@ def main() -> None:
         "Reports and Analytics": page_reports_and_analytics,
     }
 
-    page_map[page](db)
+    try:
+        page_map[page](db)
+    except sqlite3.Error:
+        st.error('Unable to read session data. Check the backend and refresh.')
 
 
 if __name__ == "__main__":

@@ -116,6 +116,25 @@ def test_incremental_multipoll_login_accumulation(tmp_path: Path) -> None:
     assert any(r["command_text"] == "uname -a" for r in resp_rows)
 
 
+def test_dashboard_login_only_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    db = HoneypotDatabase(db_path=tmp_path / 'login.db')
+    monkeypatch.setenv('DATABASE_PATH', str(db.db_path))
+    with db.connection() as conn:
+        conn.execute("""INSERT INTO attackers (src_ip, first_seen, last_seen)
+                        VALUES ('192.0.2.1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)""")
+        conn.execute("""INSERT INTO sessions (session_id, src_ip, start_time, end_time, updated_at, failed_logins)
+                        VALUES ('login-only', '192.0.2.1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 3)""")
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'dashboard/app.py'), default_timeout=15)
+    app.run()
+    assert not app.exception
+    app.sidebar.radio[0].set_value('Live Attack Monitoring').run()
+    assert not app.exception
+    assert app.dataframe[0].value['failed_logins'].tolist() == [3]
+    assert app.dataframe[0].value['session_id'].tolist() == ['login-only']
+
+
 def test_dashboard_renders_empty_and_populated_states(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from streamlit.testing.v1 import AppTest
 
