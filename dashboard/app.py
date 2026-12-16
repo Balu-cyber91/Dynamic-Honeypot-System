@@ -500,7 +500,7 @@ def page_q_learning_analysis(db: HoneypotDatabase) -> None:
 
 def page_dynamic_deception(db: HoneypotDatabase) -> None:
     st.title('Dynamic Deception Activity')
-    st.caption('In Docker, these are simulated decisions based on Cowrie logs. They do not confirm changes to a live SSH session.')
+    st.caption('Live virtual shell means the engine generated an SSH reply inline. Other rows are analysis or simulation, not proof of client delivery.')
 
     resp_df = load_df(
         db,
@@ -521,19 +521,19 @@ def page_dynamic_deception(db: HoneypotDatabase) -> None:
         )
         return
 
-    # Summary
+    live = resp_df['description'].str.startswith('[Live virtual shell] ', na=False)
+    resp_df.insert(0, 'Source', live.map({True: 'Live virtual shell', False: 'Analysis / simulation'}))
     c1, c2, c3, c4 = st.columns(4)
     with c1:
         st.metric("Decisions", len(resp_df))
     with c2:
-        active = resp_df["applies_to_active_session"].sum()
-        st.metric("Target: current session", int(active))
+        st.metric("Live replies generated", int(live.sum()))
     with c3:
         new_session = resp_df["requires_new_cowrie_session"].sum()
         st.metric("Needs new session", int(new_session))
     with c4:
         avg_delay = resp_df["delay_seconds"].mean()
-        st.metric("Avg simulated delay", f"{avg_delay:.2f}s")
+        st.metric("Avg planned delay", f"{avg_delay:.2f}s")
 
     # Charts
     col1, col2 = st.columns(2)

@@ -17,7 +17,26 @@ Use a dedicated, isolated lab VM with Docker Engine and Compose v2. No host Pyth
 
 **Monitoring:** Live Attack Monitoring → Logins groups attempts by session. Three failed passwords in one connection can appear as a single row. Enter the exact source IP to filter before the latest 100 records are selected. Refresh polls SQLite, not the SSH server. Previously imported demo records are preserved.
 
-## Architecture Overview
+## Live adaptive SSH on the Linux Mint VM
+
+Use this **instead of** default Cowrie startup to change the connected client's virtual shell. Requires Compose 2.24.4+ and the models prepared by `./setup.sh`. It replaces the SSH endpoint with AsyncSSH, not a Cowrie plugin. Use only on an isolated lab network; the emulated accounts intentionally accept weak lab passwords. The host key differs from Cowrie's. Verify the endpoint before trusting a changed key.
+
+1. Stop the default stack with `docker compose down` (never `-v` for an upgrade). Back up `storage/honeypot.db` while stopped. Leave administrative SSH unchanged.
+2. Adaptive SSH binds to VM loopback by default. For access from another lab VM, set `HONEYPOT_BIND_IP` in the root `.env` to the **Mint VM's private lab interface IPv4 address**. Restrict the dashboard separately with `DASHBOARD_BIND_IP`. Port 22 must be available on the selected address.
+3. Run on Mint:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.adaptive.yml up --build -d
+docker compose -f docker-compose.yml -f docker-compose.adaptive.yml ps
+```
+
+Only `backend` and `dashboard` should run. Use both `-f` arguments for subsequent Compose operations. To switch back, run `docker compose -f docker-compose.yml -f docker-compose.adaptive.yml down`, then `docker compose up --build -d`.
+
+Each command is classified with earlier activity. The policy changes a per-connection virtual filesystem and generates a reply. SQLite records the same decision. Delays use an asynchronous wait capped at three seconds. The shell does not execute host commands. Connections are limited to 200 processed commands of up to 4,096 characters each. The `adaptive_runtime` volume holds a separate SSH key and sensitive JSONL audit log. It is not automatically replayed. Monitor disk use. The backend writes to SQLite and the Q-table, so keep the deployment isolated.
+
+**Verify:** In an authorized interactive lab session, compare `ls /opt` with a later listing after `uname -a` and `lscpu`. If the engine selects the reconnaissance strategy, it stages `/opt/internal_ops` in that session. Check **Dynamic Deception Activity → Live replies generated** and the session history. A recorded reply means it was generated, not necessarily delivered. Login events alone are not shell replies. Use the live database, not the sample.
+
+## Architecture Overview (default Cowrie mode)
 
 ```text
 Attacker (SSH Client)
@@ -59,7 +78,7 @@ Final_Project/
 ├── qcowrie/                    # Preserved upstream Q-Cowrie repository (MIT License)
 ├── honeypot/
 │   ├── virtual_fs.py           # Sandboxed per-session Debian 11 virtual filesystem
-│   ├── ssh_honeypot.py         # Local AsyncSSH honeypot (used for local development/testing)
+│   ├── ssh_honeypot.py         # Live adaptive SSH endpoint and test simulator
 │   └── honeyfs_overlay/        # Persistent decoy overlay for Cowrie Docker mounts
 ├── backend/
 │   ├── log_collector.py        # Offset-tracked JSONL reader with deduplication
@@ -116,9 +135,7 @@ Final_Project/
 - Rebuild only the dashboard: `docker compose up -d --build --no-deps dashboard`.
 - Export a PDF from **Reports and Analytics**. Model evaluation comes from the saved synthetic test split, not live traffic.
 - The collector saves its read position before the database finishes processing the batch. A crash during that interval can leave gaps in the dashboard. Preserve the original Cowrie logs for comparison.
-- Docker log processing is not an inline enforcement mechanism. Recorded responses describe simulations, not proof of actions taken by Cowrie. The Python SSH simulator is retained for development tests.
-
-See [the project review](PROJECT_REVIEW.md) for methodology, evaluation metrics and a demonstration walkthrough.
+- Docker log processing is not an inline enforcement mechanism. Recorded responses describe simulations, not proof of actions taken by Cowrie. Use the adaptive Compose override above for inline virtual replies.
 
 ## Testing
 

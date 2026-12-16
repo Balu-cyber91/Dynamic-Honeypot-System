@@ -18,12 +18,15 @@ import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 import asyncssh
 
 from adaptive_engine.decision_engine import AdaptiveDecisionEngine
-from adaptive_engine.deception_manager import DeceptionManager
+from adaptive_engine.deception_manager import DeceptionActionResult, DeceptionManager
+
+if TYPE_CHECKING:
+    from backend.main import HoneypotPipeline
 from backend.feature_extractor import FeatureExtractor
 from honeypot.virtual_fs import VirtualFilesystem
 from ml_engine.predict_attack import AttackPredictor
@@ -47,16 +50,19 @@ def _utc_iso() -> str:
 class CowrieJsonLogger:
     """Thread/async-safe Cowrie-compatible JSONL event writer."""
 
-    def __init__(self, log_path: str | Path) -> None:
+    def __init__(self, log_path: str | Path, pipeline: Optional[HoneypotPipeline] = None) -> None:
+        self.pipeline = pipeline
         self.log_path = Path(log_path)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
 
-    def emit(self, event: Dict[str, Any]) -> None:
+    def emit(self, event: Dict[str, Any]) -> Optional[DeceptionActionResult]:
         payload = {"timestamp": _utc_iso(), **event}
         # Never persist raw password values
         payload.pop("password", None)
+        line = json.dumps(payload)
         with self.log_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(payload) + "\n")
+            fh.write(line + "\n")
+        return self.pipeline.process_live_event(line) if self.pipeline else None
 
 
 class HoneypotRuntimeContext:
@@ -71,9 +77,18 @@ class HoneypotRuntimeContext:
         honeyfs_overlay_dir: str | Path = "honeypot/honeyfs_overlay",
         hostname: str = "debian-srv",
         on_command_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+        pipeline: Optional[HoneypotPipeline] = None,
     ) -> None:
         self.hostname = hostname
-        self.json_logger = CowrieJsonLogger(log_path)
+        self.json_logger = CowrieJsonLogger(log_path, pipeline)
+        self.pipeline = pipeline
+        self.on_command_event = on_command_event
+        if pipeline is not None:
+            self.feature_extractor = pipeline.feature_extractor
+            self.predictor = pipeline.predictor
+            self.decision_engine = pipeline.decision_engine
+            self.deception_manager = pipeline.deception_manager
+            return
         self.feature_extractor = FeatureExtractor(str(malicious_domains_path))
         self.predictor = AttackPredictor(model_path=model_path)
         self.decision_engine = AdaptiveDecisionEngine(
@@ -87,8 +102,7 @@ class HoneypotRuntimeContext:
             enable_real_delays=False,
             hostname=hostname,
         )
-        self.on_command_event = on_command_event
-        self.failed_counts_by_ip: Dict[str, int] = {}
+
 
 
 class HoneypotSSHServer(asyncssh.SSHServer):
@@ -109,6 +123,8 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         self.commands_seen: List[str] = []
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
+        if self.ctx.pipeline is not None:
+            self.vfs = self.ctx.pipeline._get_vfs(self.session_id)
         self._conn = conn
         setattr(conn, "_honeypot_server", self)
         peer = conn.get_extra_info("peername")
@@ -124,6 +140,8 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         )
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
+        self.ctx.decision_engine.release_session(self.session_id)
+        self.ctx.deception_manager.release_session(self.session_id)
         self.ctx.json_logger.emit(
             {
                 "eventid": "cowrie.session.closed",
@@ -155,7 +173,6 @@ class HoneypotSSHServer(asyncssh.SSHServer):
             return True
 
         self.failed_logins += 1
-        self.ctx.failed_counts_by_ip[self.src_ip] = self.ctx.failed_counts_by_ip.get(self.src_ip, 0) + 1
         self.ctx.json_logger.emit(
             {
                 "eventid": "cowrie.login.failed",
@@ -187,9 +204,11 @@ async def handle_ssh_client(
     vfs = srv.vfs if srv else VirtualFilesystem(hostname=ctx.hostname, username=username)
     commands_seen = srv.commands_seen if srv else []
 
-    def process_command(cmd: str) -> str:
+    async def process_command(cmd: str) -> str:
+        if len(cmd) > 4096 or len(commands_seen) >= 200:
+            return "Shell input limit reached.\n"
         commands_seen.append(cmd)
-        ctx.json_logger.emit(
+        reply = ctx.json_logger.emit(
             {
                 "eventid": "cowrie.command.input",
                 "session": session_id,
@@ -198,6 +217,12 @@ async def handle_ssh_client(
                 "input": cmd,
             }
         )
+        if ctx.pipeline is not None:
+            if reply is None:
+                return ""
+            if reply.delay_seconds:
+                await asyncio.sleep(reply.delay_seconds)
+            return reply.stdout
         duration = (datetime.now(timezone.utc) - start_ts).total_seconds()
         feats = ctx.feature_extractor.extract_from_commands(
             commands=commands_seen,
@@ -225,7 +250,7 @@ async def handle_ssh_client(
 
     # Support single-command SSH exec (`ssh -p 22 root@127.0.0.1 "uname -a"`)
     if process.command:
-        out = process_command(process.command)
+        out = await process_command(process.command)
         if out:
             process.stdout.write(out)
             await process.stdout.drain()
@@ -245,7 +270,7 @@ async def handle_ssh_client(
             if cmd in ("exit", "logout", "quit"):
                 process.stdout.write("logout\n")
                 break
-            out = process_command(cmd)
+            out = await process_command(cmd)
             if out:
                 process.stdout.write(out)
             process.stdout.write(f"{username}@{ctx.hostname}:{vfs.cwd}{prompt_prefix} ")
@@ -289,6 +314,8 @@ async def start_honeypot_server(
         port,
         server_host_keys=[str(key_file)],
         process_factory=process_factory,
+        max_line_length=4096,
+        login_timeout=30,
     )
     logger.info("Sandboxed SSH Honeypot listening on %s:%d", host, port)
     return acceptor

@@ -8,7 +8,7 @@ Attacker -> Honeypot / Cowrie JSON Logs -> LogCollector -> CowrieSessionLogParse
 
 Supports:
 - `--mode ingest`: Incremental batch ingestion of Cowrie JSON logs into SQLite.
-- `--mode daemon`: Live sandboxed SSH honeypot + real-time SQLite persistence + log tailing.
+- `--mode daemon`: Live sandboxed SSH honeypot + inline SQLite persistence.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 
 from adaptive_engine.decision_engine import AdaptiveDecisionEngine
-from adaptive_engine.deception_manager import DeceptionManager
+from adaptive_engine.deception_manager import DeceptionActionResult, DeceptionManager
 from backend.feature_extractor import FeatureExtractor
 from backend.log_collector import LogCollector
 from backend.log_parser import CowrieSessionLogParser, ParsedSession, parse_timestamp
@@ -48,7 +48,7 @@ class HoneypotPipeline:
         model_path: str | Path = "ml_engine/models/rf_attack_classifier.joblib",
         q_table_path: str | Path = "qcowrie/models/q_table.json",
         malicious_domains_path: str | Path = "qcowrie/data/malicious_domains.txt",
-        honeyfs_overlay_dir: str | Path = "honeypot/honeyfs_overlay",
+        honeyfs_overlay_dir: str | Path | None = "honeypot/honeyfs_overlay",
         confidence_threshold: float = 0.40,
         online_alpha: float = 0.01,
         enable_real_delays: bool = False,
@@ -78,8 +78,21 @@ class HoneypotPipeline:
             self._session_vfs[session_id] = VirtualFilesystem()
         return self._session_vfs[session_id]
 
-    def process_session(self, session: ParsedSession, incremental: bool = True) -> Dict[str, Any]:
+    def process_live_event(self, line: str) -> Optional[DeceptionActionResult]:
+        """Persist one event and return the exact virtual reply, without replaying the log."""
+        event = self.parser.parse_line(line)
+        if event is None:
+            raise ValueError('Invalid live SSH event')
+        session = self.parser.group_by_session([event])[event.session_id]
+        if event.eventid == 'cowrie.login.success' and event.username:
+            vfs = self._get_vfs(event.session_id)
+            vfs.username = event.username
+            vfs.cwd = '/root' if event.username == 'root' else f'/home/{event.username}'
+        return self.process_session(session, live=True).get('reply')
+
+    def process_session(self, session: ParsedSession, incremental: bool = True, *, live: bool = False) -> Dict[str, Any]:
         """Runs ML classification, Q-Learning decision, deception, and SQLite storage for a session."""
+        reply = None
         vfs = self._get_vfs(session.session_id)
 
         existing_sess = self.db.fetch_all(
@@ -222,7 +235,7 @@ class HoneypotPipeline:
         )
 
         # Record Q-decisions & adaptive responses for login events (when no commands) or first connect
-        if not cmd_events and (login_events or not existing_decisions):
+        if not cmd_events and (login_events or (not live and not existing_decisions)):
             decision = self.decision_engine.decide(session.session_id, prediction, command=None)
             deception = self.deception_manager.apply(decision, "", vfs)
             users_label = ",".join(merged_usernames) if merged_usernames else "unknown"
@@ -271,6 +284,10 @@ class HoneypotPipeline:
 
                 decision = self.decision_engine.decide(session.session_id, prediction, command=cmd_text)
                 deception = self.deception_manager.apply(decision, cmd_text, vfs)
+                if live:
+                    reply = deception
+                    reply.delay_seconds = min(3.0, max(0.0, reply.delay_seconds))
+                    reply.description = '[Live virtual shell] ' + reply.description
 
                 self.db.insert_q_decision_and_response(
                     session_id=session.session_id,
@@ -344,6 +361,7 @@ class HoneypotPipeline:
             "risk_level": prediction.risk_level,
             "q_state": final_q_state,
             "total_reward": session_reward,
+            **({"reply": reply} if live else {}),
         }
 
     def ingest_new_logs(self, reset_offset: bool = False) -> List[Dict[str, Any]]:
@@ -377,30 +395,9 @@ async def run_daemon(
     pipeline: HoneypotPipeline,
     host: str = "127.0.0.1",
     port: int = 22,
-    poll_interval: float = 2.0,
 ) -> None:
-    """Runs the live sandboxed SSH honeypot + periodic incremental log ingestion loop."""
-
-    def on_live_cmd(ev: Dict[str, Any]) -> None:
-        # Periodically sync Cowrie logs immediately on live SSH command activity
-        logger.info(
-            "Live SSH [%s | %s] cmd=%r -> %s (conf=%.2f, mode=%s)",
-            ev["session_id"],
-            ev["src_ip"],
-            ev["command"],
-            ev["prediction"].predicted_category,
-            ev["prediction"].confidence,
-            ev["deception"].response_mode.name,
-        )
-
-    ctx = HoneypotRuntimeContext(
-        log_path=pipeline.log_path,
-        model_path=pipeline.predictor.model_path,
-        q_table_path=pipeline.decision_engine.q_table_path or "qcowrie/models/q_table.json",
-        malicious_domains_path="qcowrie/data/malicious_domains.txt",
-        honeyfs_overlay_dir=pipeline.deception_manager.honeyfs_overlay_dir or "honeypot/honeyfs_overlay",
-        on_command_event=on_live_cmd,
-    )
+    """Handle SSH events inline; the separate JSONL is audit-only."""
+    ctx = HoneypotRuntimeContext(log_path=pipeline.log_path, pipeline=pipeline)
     host_key_path = os.getenv("SSH_HOST_KEY_PATH", "logs/ssh_host_key")
     acceptor = await start_honeypot_server(host=host, port=port, ctx=ctx, host_key_path=host_key_path)
     pipeline.db.log_system_event(
@@ -410,9 +407,7 @@ async def run_daemon(
     )
 
     try:
-        while True:
-            pipeline.ingest_new_logs()
-            await asyncio.sleep(poll_interval)
+        await acceptor.wait_closed()
     finally:
         acceptor.close()
         await acceptor.wait_closed()
@@ -456,6 +451,7 @@ def main() -> None:
         db_path=args.db,
         model_path=args.model,
         q_table_path=args.q_table,
+        honeyfs_overlay_dir=None if args.mode == "daemon" else "honeypot/honeyfs_overlay",
     )
 
     if args.mode == "ingest":

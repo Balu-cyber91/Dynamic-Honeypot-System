@@ -13,6 +13,36 @@ from reports.report_generator import generate_honeypot_report
 from storage.database import HoneypotDatabase
 
 
+def test_live_command_uses_one_recorded_decision(tmp_path: Path) -> None:
+    from honeypot.ssh_honeypot import HoneypotRuntimeContext
+
+    log = tmp_path / 'audit.json'
+    pipeline = HoneypotPipeline(
+        log_path=log, db_path=tmp_path / 'live.db', collector_state_path=tmp_path / 'state.json',
+        q_table_path=tmp_path / 'q.json', honeyfs_overlay_dir=None,
+    )
+    ctx = HoneypotRuntimeContext(log_path=log, pipeline=pipeline)
+    session = {'session': 'live-test', 'src_ip': '192.0.2.1', 'dst_port': 2222}
+    emit = ctx.json_logger.emit
+    emit(dict(session, eventid='cowrie.session.connect'))
+    emit(dict(session, eventid='cowrie.login.success', username='admin'))
+    reply = emit(dict(session, eventid='cowrie.command.input', input='pwd'))
+    assert reply is not None and reply.stdout.strip() == '/home/admin'
+    rows = pipeline.db.fetch_all(
+        "SELECT response_mode, description, delay_seconds FROM adaptive_responses WHERE command_text = 'pwd'"
+    )
+    assert rows == [{'response_mode': reply.response_mode.name, 'description': reply.description,
+                     'delay_seconds': reply.delay_seconds}]
+    assert reply.description.startswith('[Live virtual shell] ')
+    assert 0 <= reply.delay_seconds <= 3
+    emit(dict(session, eventid='cowrie.session.closed'))
+    assert 'live-test' not in pipeline._session_vfs
+    assert pipeline.db.fetch_all('SELECT total_events, total_commands FROM sessions') == [
+        {'total_events': 4, 'total_commands': 1}
+    ]
+    assert len(log.read_text().splitlines()) == 4
+
+
 def test_sqlite_pipeline_deduplication_and_persistence(tmp_path: Path) -> None:
     log_copy = tmp_path / "cowrie.json"
     shutil.copy("qcowrie/data/sample_cowrie.json", log_copy)
