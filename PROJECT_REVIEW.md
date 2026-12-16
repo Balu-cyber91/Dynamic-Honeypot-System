@@ -8,7 +8,7 @@ An SSH honeypot can record a connection, several password attempts and a sequenc
 
 This project reconstructs SSH sessions from Cowrie logs, extracts 25 numerical features and uses a Random Forest to classify activity into ten categories. It then maps the classification to Q-Cowrie states and actions, updates a Q-table and records a proposed deception response. A Streamlit dashboard and PDF report make the evidence available for review.
 
-**The main contribution is the integration of session reconstruction, classification and explainable decision records.** In the Docker deployment, Cowrie controls the SSH conversation. The backend reads logs after events occur. It does not intercept and replace Cowrie's live shell replies. The repository demonstrates interactive changes separately in its Python simulator.
+**The main contribution is the integration of session reconstruction, classification and explainable decision records.** In default Docker mode, Cowrie controls SSH and the backend analyzes logs afterward. In the optional adaptive Docker mode, an AsyncSSH virtual shell replaces Cowrie and applies decisions before replying. Neither mode runs client commands in a host shell.
 
 ## 2. Problem statement and objectives
 
@@ -42,7 +42,13 @@ flowchart TD
     M --> L
 ```
 
-### Docker deployment
+### Live adaptive Docker mode
+
+With `docker-compose.adaptive.yml` layered over the base file, only the backend and dashboard run. The backend receives SSH on container port 2222. `CowrieJsonLogger.emit()` writes an audit record and sends the same event to `HoneypotPipeline.process_live_event()`. The pipeline reconstructs cumulative features, predicts a class and selects a Q-Cowrie strategy. For each command, `DeceptionManager.apply()` generates a reply against that connection's virtual filesystem. The pipeline records that decision in SQLite and returns the reply to AsyncSSH without a second classification pass. The handler waits asynchronously for at most three seconds of policy delay. The audit log is not polled, preventing double counting. A crash between logging and persistence can still leave gaps.
+
+The dashboard marks inline command decisions as **Live virtual shell**. This means reply generation, not confirmation of delivery. Session filesystem changes disappear on disconnect; historical evidence and learned Q-values persist. These changes do not alter the VM's hardware, firewall or real filesystem. See [VM deployment instructions](README.md#live-adaptive-ssh-on-the-linux-mint-vm).
+
+### Default Cowrie Docker deployment
 
 | Service | Responsibility | Interface |
 |---|---|---|
@@ -58,7 +64,7 @@ The backend and dashboard share `storage/honeypot.db`. The backend saves its log
 
 The comparison baseline is **Cowrie configured for SSH emulation and JSON logging without this project's analytics backend**. Cowrie already supports interactive emulation, session identifiers, logging and integrations. The comparison does not assume every traditional honeypot is a passive logger.
 
-| Question | Baseline Cowrie | This project in Docker |
+| Question | Baseline Cowrie | This project in default Cowrie mode |
 |---|---|---|
 | Who answers the SSH client? | Cowrie | Cowrie, unchanged by the backend's response selection |
 | How are failed passwords represented? | Individual authentication events associated with sessions | Events plus cumulative failed and successful login counts per session |
@@ -101,9 +107,9 @@ Suppose an authenticated session contains system-information queries followed by
 3. The reward function assigns `+5` to observed action A6. The policy-selected action may be different.
 4. The strategy `throttle_cpu_profile_and_block_pool` calls `VirtualFilesystem.set_cpu_profile()` to change the simulated CPU from four cores to one.
 5. In the **Python simulator**, a subsequent allowed `lscpu` query can show one virtual core. The host CPU is not throttled.
-6. In **Docker**, the backend changes its own in-memory representation. The dashboard can show a strategy record, but this does not establish that the connected Cowrie client saw a different CPU or that any network traffic was blocked.
+6. In **default Cowrie mode**, the backend changes its own in-memory representation. The dashboard can show a strategy record, but this does not establish that the connected Cowrie client saw a different CPU or that any network traffic was blocked.
 
-This distinction is the most important point to demonstrate accurately. The Docker deployment demonstrates adaptive **analysis and decision recording**. The simulator demonstrates the additional step of applying those decisions to a shell response.
+This distinction is the most important point to demonstrate accurately. Default Cowrie mode demonstrates adaptive **analysis and decision recording**. Adaptive Docker mode also applies those decisions to virtual shell replies.
 
 ## 5. Methodology
 
