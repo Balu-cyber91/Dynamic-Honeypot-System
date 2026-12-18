@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS attackers (
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
     src_ip TEXT NOT NULL,
-    dst_port INTEGER NOT NULL DEFAULT 22,
+    dst_port INTEGER NOT NULL DEFAULT 2222,
     start_time TEXT NOT NULL,
     end_time TEXT NOT NULL,
     duration_seconds REAL NOT NULL DEFAULT 0.0,

@@ -24,7 +24,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from dashboard.monitoring import page_live_monitoring, page_overview, table
+from dashboard.monitoring import page_live_monitoring, page_overview, session_precautions, table
 from ml_engine.evaluate_model import load_evaluation_report
 from reports.report_generator import generate_honeypot_report
 from storage.database import HoneypotDatabase
@@ -136,6 +136,13 @@ def page_attacker_sessions(db: HoneypotDatabase) -> None:
     st.subheader("Session Detail Inspector")
     selected_id = st.selectbox("Select Session", options=filtered["session_id"].tolist(), index=0 if len(filtered) > 0 else None)
     if selected_id:
+        selected = filtered.loc[filtered['session_id'] == selected_id].iloc[0].to_dict()
+        with st.container(border=True):
+            st.subheader('Recommended precautions')
+            for evidence, advice in session_precautions(selected):
+                st.markdown(f'**{evidence}**')
+                st.write(advice)
+            st.caption('Advisory only. A honeypot login does not prove access to a real host. See Live Attack Monitoring → Precautions for cross-session patterns.')
         cmds = load_df(
             db,
             """

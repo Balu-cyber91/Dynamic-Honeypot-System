@@ -69,9 +69,55 @@ def page_overview(db: HoneypotDatabase) -> None:
                  f"{totals['total_q_reward']:.1f} reward · {totals['total_adaptive_responses']:,} responses")
 
 
+PRECAUTIONS = {
+    'Reconnaissance': 'Review exposed services and remove unnecessary public access.',
+    'Brute Force': 'Check real SSH authentication logs. Verify key-based access and rate limits.',
+    'Initial Access': 'Compare successful sign-ins on real hosts with authorized accounts and times.',
+    'Privilege Escalation': 'Audit privileged accounts, sudo permissions and recent privilege changes.',
+    'Tool Transfer': 'Review outbound connections. Keep downloaded files isolated and do not execute them.',
+    'Malware Deployment': 'Preserve logs and verify containment before inspecting suspicious files.',
+    'Persistence': 'Compare authorized keys, scheduled tasks and services with a trusted baseline.',
+    'Resource Hijacking': 'Check real CPU usage and outbound traffic; verify container resource limits.',
+    'Data Exfiltration': 'Review outbound transfers and access to sensitive data. Verify that decoys contain no real secrets.',
+    'Benign or Unknown Activity': 'Check the session history before dismissing uncertain activity.',
+}
+
+
+def session_precautions(row: dict) -> list[tuple[str, str]]:
+    """Keep observed authentication patterns independent of the model's latest label."""
+    findings = []
+    failed = int(row['failed_logins'])
+    successes = int(row['success_logins'])
+    if failed >= 3 or (failed and successes):
+        findings.append((f'{failed} failed and {successes} successful honeypot logins in this session',
+                         PRECAUTIONS['Brute Force']))
+    if row.get('failure_sessions', 0) > 1 and row['window_failures'] >= 3:
+        findings.append((f"{row['window_failures']} failures across {row['failure_sessions']} sessions from this IP",
+                         'Compare timestamps and usernames across sessions. Rule out shared networks before restricting access.'))
+    category = row['predicted_category']
+    if category in PRECAUTIONS and not (findings and category == 'Benign or Unknown Activity'):
+        advice = PRECAUTIONS[category]
+        if not any(tip == advice for _, tip in findings):
+            findings.append((f'Model: {category}', advice))
+    return findings
+
+
 FEEDS = {
     'Logins': '''SELECT end_time AS last_event, src_ip, failed_logins, success_logins, usernames_tried,
                  session_id FROM sessions WHERE failed_logins + success_logins > 0 ORDER BY updated_at DESC''',
+    'Precautions': '''SELECT * FROM (
+        SELECT end_time AS last_event, src_ip, failed_logins, success_logins, predicted_category,
+               risk_level, session_id, updated_at,
+               SUM(failed_logins) OVER recent AS window_failures,
+               COUNT(*) FILTER (WHERE failed_logins > 0) OVER recent AS failure_sessions
+        FROM sessions
+        WINDOW recent AS (PARTITION BY src_ip,
+            CASE WHEN src_ip = '0.0.0.0' OR julianday(end_time) IS NULL THEN session_id END
+            ORDER BY ROUND(julianday(end_time) * 86400000) RANGE BETWEEN 600000 PRECEDING AND CURRENT ROW)
+        ) WHERE failed_logins >= 3 OR (failed_logins > 0 AND success_logins > 0)
+           OR (failed_logins > 0 AND window_failures >= 3 AND failure_sessions > 1)
+           OR predicted_category != 'Benign or Unknown Activity'
+        ORDER BY updated_at DESC, session_id DESC''',
     'Commands': '''SELECT c.timestamp, c.src_ip, c.command_text, s.risk_level, s.predicted_category,
                    c.technique_id, c.is_malicious_indicator, c.qcowrie_state, c.session_id FROM commands c
                    LEFT JOIN sessions s ON s.session_id = c.session_id ORDER BY c.command_id DESC''',
@@ -93,7 +139,10 @@ def page_live_monitoring(db: HoneypotDatabase) -> None:
         query = FEEDS[feed]
         params = ()
         if source_ip:
-            query = f'SELECT * FROM ({query}) AS activity WHERE src_ip = ?'
+            if feed == 'Precautions':
+                query = query.replace('FROM sessions', 'FROM sessions WHERE src_ip = ?')
+            else:
+                query = f'SELECT * FROM ({query}) AS activity WHERE src_ip = ?'
             params = (source_ip,)
         try:
             frame = pd.DataFrame(db.fetch_all(query + ' LIMIT 100', params))
@@ -108,6 +157,21 @@ def page_live_monitoring(db: HoneypotDatabase) -> None:
                 a.metric('Failed attempts', int(frame.failed_logins.sum()))
                 b.metric('Successful logins', int(frame.success_logins.sum()))
                 c.metric('Sessions shown', len(frame))
+                if (frame.failed_logins >= 3).any():
+                    st.warning('Repeated failures detected. Open Precautions for evidence and recommended checks.')
+        if feed == 'Precautions':
+            st.subheader('Behavior-based precautions')
+            st.caption('Recommendations only. No IPs are blocked. Cross-session counts use sessions whose last events fall within 10 minutes of each other, not individual attempt times.')
+            if frame.empty:
+                st.info('No matching sessions triggered a precaution.')
+            for row in frame.to_dict('records'):
+                with st.expander(f"{row['src_ip']} · {row['predicted_category']} · {row['last_event']}",
+                                 expanded=row['session_id'] == frame.iloc[0]['session_id']):
+                    st.caption(f"Session {row['session_id']} · Model risk: {row['risk_level']}")
+                    for evidence, advice in session_precautions(row):
+                        st.markdown(f'**{evidence}**')
+                        st.write(advice)
+            return
         table(frame)
 
     activity()

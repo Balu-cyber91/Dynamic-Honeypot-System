@@ -6,7 +6,7 @@ services:
     depends_on: !reset []
     command: python -m backend.main --mode daemon --host 0.0.0.0 --port 2222 --logs /app/adaptive/cowrie.json
     ports:
-      - "${HONEYPOT_BIND_IP:-127.0.0.1}:22:2222"
+      - "${HONEYPOT_BIND_IP:-127.0.0.1}:2222:2222"
     environment:
       SSH_HOST_KEY_PATH: /app/adaptive/ssh_host_key
     volumes: !override

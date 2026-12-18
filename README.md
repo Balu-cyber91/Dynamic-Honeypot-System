@@ -8,21 +8,29 @@ An intelligent, modular SSH honeypot system built on [Q-Cowrie](https://github.c
 
 Use a dedicated, isolated lab VM with Docker Engine and Compose v2. No host Python installation is needed. Run from the repository root. The application containers use UID 1000; ensure that user can write to `storage/`, `reports/generated/`, `honeypot/honeyfs_overlay/`, `ml_engine/models/` and `qcowrie/models/`.
 
-1. Check that VM port 22 is free. If it is your administrative SSH port, keep console access and change the Compose host port instead of disabling remote access.
+1. Check that VM port **2222** is available. Leave administrative SSH on port 22 unchanged. After upgrading, recreate the containers and select port 2222 explicitly in your lab SSH client. Connections to port 22 will not appear in this honeypot.
 2. The dashboard has no built-in authentication and defaults to all IPv4 interfaces. Restrict access to trusted machines. For VM-only access, set `DASHBOARD_BIND_IP=127.0.0.1` in the root `.env` before starting Compose.
 3. For a fresh installation, run `./setup.sh` with the backend stopped. It builds the backend image, prepares missing models and initializes SQLite using temporary containers. It does not change host SSH settings or start listeners. Use `./setup.sh --demo` only if you want five sample sessions in your database.
-4. Start the stack with `docker compose up --build -d`. Check `docker compose ps` and `docker compose logs --tail=50 backend`. The SSH service uses VM port 22; open `http://<VM_IP>:8501` for monitoring.
+4. Start the stack with `docker compose up --build -d`. Check `docker compose ps` and `docker compose logs --tail=50 backend`. The SSH service uses VM port 2222; open `http://<VM_IP>:8501` for monitoring.
 
 **Upgrading:** Back up the database with the stack stopped. Rebuild with `docker compose up --build -d`. Existing databases gain a `sessions.total_events` column automatically. Old rows can only be backfilled from recorded commands, login counts and closure status. No database reset is required.
 
 **Monitoring:** Live Attack Monitoring → Logins groups attempts by session. Three failed passwords in one connection can appear as a single row. Enter the exact source IP to filter before the latest 100 records are selected. Refresh polls SQLite, not the SSH server. Previously imported demo records are preserved.
+
+## Behavior-based precautions
+
+Open **Live Attack Monitoring → Precautions** and filter by the lab source IP. Unlike reading separate log entries, this view links observed login patterns to a recommended defensive check, even if the latest ML prediction is `Benign or Unknown Activity`.
+
+- Three or more failures in one session, or a mix of failed and successful logins, prompts a review of authentication controls.
+- Three or more failures across multiple sessions from one IP can also trigger guidance. The rolling ten-minute window uses session last-event times and counts all failures in those sessions, not exact attempt times. The same sessions may contribute to multiple windows.
+- **Attacker Sessions → Session Detail Inspector** provides category-specific precautions for individual sessions. These are suggestions for the operator, not automatic blocks. A shared IP or a successful decoy login does not prove a real host was compromised.
 
 ## Live adaptive SSH on the Linux Mint VM
 
 Use this **instead of** default Cowrie startup to change the connected client's virtual shell. Requires Compose 2.24.4+ and the models prepared by `./setup.sh`. It replaces the SSH endpoint with AsyncSSH, not a Cowrie plugin. Use only on an isolated lab network; the emulated accounts intentionally accept weak lab passwords. The host key differs from Cowrie's. Verify the endpoint before trusting a changed key.
 
 1. Stop the default stack with `docker compose down` (never `-v` for an upgrade). Back up `storage/honeypot.db` while stopped. Leave administrative SSH unchanged.
-2. Adaptive SSH binds to VM loopback by default. For access from another lab VM, set `HONEYPOT_BIND_IP` in the root `.env` to the **Mint VM's private lab interface IPv4 address**. Restrict the dashboard separately with `DASHBOARD_BIND_IP`. Port 22 must be available on the selected address.
+2. Adaptive SSH binds to VM loopback by default. For access from another lab VM, set `HONEYPOT_BIND_IP` in the root `.env` to the **Mint VM's private lab interface IPv4 address**. Restrict the dashboard separately with `DASHBOARD_BIND_IP`. Port 2222 must be available on the selected address.
 3. Run on Mint:
 
 ```bash
@@ -42,7 +50,7 @@ Each command is classified with earlier activity. The policy changes a per-conne
 Attacker (SSH Client)
   │
   ▼
-Honeypot Layer (Docker `cowrie/cowrie` on host port 22 → container port 2222)
+Honeypot Layer (Docker `cowrie/cowrie` on host port 2222 → container port 2222)
   │  ├─ Emits Cowrie JSONL logs (shared volume; treat raw logs as sensitive)
   │  └─ Cowrie controls the connected SSH shell
   ▼
@@ -127,7 +135,7 @@ Final_Project/
 
 | Service | Role | Persistent data |
 |---|---|---|
-| `cowrie` | SSH emulation, host 22 → container 2222 | Writes the `cowrie_logs` volume; reads the overlay |
+| `cowrie` | SSH emulation, host 2222 → container 2222 | Writes the `cowrie_logs` volume; reads the overlay |
 | `backend` | Polls logs, classifies sessions and simulates responses | Writes SQLite, collector state, Q-table and overlay |
 | `dashboard` | Streamlit analytics and PDF export | Reads SQLite and model artifacts; writes generated reports. No raw log mount. |
 

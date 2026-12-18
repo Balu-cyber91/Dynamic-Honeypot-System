@@ -175,6 +175,27 @@ def test_dashboard_login_only_session(tmp_path: Path, monkeypatch: pytest.Monkey
     assert app.dataframe[0].value['failed_logins'].tolist() == [3]
 
 
+def test_precautions_correlate_failures_without_ml_label(tmp_path: Path) -> None:
+    from dashboard.monitoring import FEEDS, session_precautions
+    from ml_engine.preprocess import ATTACK_CATEGORIES
+
+    db = HoneypotDatabase(db_path=tmp_path / 'precautions.db')
+    with db.connection() as conn:
+        for ip in ('192.0.2.1', '192.0.2.2'):
+            conn.execute('INSERT INTO attackers (src_ip, first_seen, last_seen) VALUES (?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)', (ip,))
+        for sid, ip, time in [('a', '192.0.2.1', '10:00:00'), ('b', '192.0.2.1', '10:03:00'),
+                              ('other', '192.0.2.2', '10:05:00'), ('c', '192.0.2.1', '10:10:00'),
+                              ('late', '192.0.2.1', '10:21:00')]:
+            stamp = '2026-01-01T' + time + 'Z'
+            conn.execute('''INSERT INTO sessions (session_id, src_ip, start_time, end_time, updated_at, failed_logins)
+                            VALUES (?, ?, ?, ?, ?, 1)''', (sid, ip, stamp, stamp, stamp))
+    rows = db.fetch_all(FEEDS['Precautions'])
+    assert [r['session_id'] for r in rows] == ['c']
+    assert '3 failures across 3 sessions' in session_precautions(rows[0])[0][0]
+    for label in ATTACK_CATEGORIES:
+        assert session_precautions(dict(predicted_category=label, failed_logins=0, success_logins=1))
+
+
 def test_dashboard_renders_empty_and_populated_states(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from streamlit.testing.v1 import AppTest
 

@@ -129,11 +129,11 @@ class CowrieSessionLogParser:
             return None
         src_ip = str(payload.get("src_ip") or "").strip() or "0.0.0.0"
 
-        raw_port = payload.get("dst_port", 22)
+        raw_port = payload.get("dst_port", 2222)
         try:
             dst_port = int(raw_port)
         except (TypeError, ValueError):
-            dst_port = 22
+            dst_port = 2222
 
         ts_raw = payload.get("timestamp")
         parsed_dt = parse_timestamp(ts_raw)
@@ -237,7 +237,7 @@ class CowrieSessionLogParser:
             dst_port = (
                 connect_event.dst_port
                 if connect_event is not None
-                else next((e.dst_port for e in sess_events if e.dst_port != 22), sess_events[0].dst_port)
+                else next((e.dst_port for e in sess_events if e.dst_port != 2222), sess_events[0].dst_port)
             )
             valid_events = [e for e in sess_events if e.parsed_time is not None]
             start_time = valid_events[0].timestamp if valid_events else sess_events[0].timestamp

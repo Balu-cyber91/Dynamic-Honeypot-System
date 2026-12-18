@@ -87,7 +87,7 @@ class VirtualFilesystem:
         )
         self.nodes["/etc/ssh/sshd_config"] = VirtualNode(
             is_dir=False,
-            content="Port 22\nPermitRootLogin yes\nPasswordAuthentication yes\n",
+            content="Port 2222\nPermitRootLogin yes\nPasswordAuthentication yes\n",
             permissions="rw-r--r--",
         )
         self.nodes["/root/README.txt"] = VirtualNode(
@@ -97,7 +97,7 @@ class VirtualFilesystem:
         )
         self.nodes["/var/log/auth.log"] = VirtualNode(
             is_dir=False,
-            content="Feb 12 10:00:01 debian-srv sshd[789]: Server listening on 0.0.0.0 port 22.\n",
+            content="Feb 12 10:00:01 debian-srv sshd[789]: Server listening on 0.0.0.0 port 2222.\n",
             permissions="rw-r-----",
         )
         self._refresh_proc_files()

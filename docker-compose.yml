@@ -6,8 +6,8 @@ services:
     container_name: qcowrie-honeypot
     restart: unless-stopped
     ports:
-      # Host port 22 must be free on the lab VM.
-      - "0.0.0.0:22:2222"
+      # Host port 2222 must be free on the lab VM.
+      - "0.0.0.0:2222:2222"
     volumes:
       - cowrie_logs:/cowrie/cowrie-git/var/log/cowrie
       - ./docker/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
