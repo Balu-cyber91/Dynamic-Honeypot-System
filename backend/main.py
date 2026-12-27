@@ -22,7 +22,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import asyncssh
 from dotenv import load_dotenv
 
 from adaptive_engine.decision_engine import AdaptiveDecisionEngine
@@ -400,10 +399,7 @@ async def run_daemon(
     """Handle SSH events inline; the separate JSONL is audit-only."""
     ctx = HoneypotRuntimeContext(log_path=pipeline.log_path, pipeline=pipeline)
     host_key_path = os.getenv("SSH_HOST_KEY_PATH", "logs/ssh_host_key")
-    relay_path = os.getenv('GATEWAY_RELAY_PUBLIC_KEY')
-    relay_key = asyncssh.read_public_key(relay_path) if relay_path is not None else None
-    acceptor = await start_honeypot_server(host=host, port=port, ctx=ctx, host_key_path=host_key_path,
-                                          gateway_public_key=relay_key)
+    acceptor = await start_honeypot_server(host=host, port=port, ctx=ctx, host_key_path=host_key_path)
     pipeline.db.log_system_event(
         component="honeypot.ssh",
         severity="INFO",

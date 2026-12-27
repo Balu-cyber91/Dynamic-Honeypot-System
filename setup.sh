@@ -31,5 +31,4 @@ if [[ ${1:-} == --demo ]]; then
 fi
 
 echo 'Setup complete. Check that VM port 2222 is free and dashboard access is restricted.'
-echo 'Default mode on the lab VM: docker compose up --build -d'
-echo 'Optional SSH gateway: follow docs/SSH_GATEWAY.md instead. No host SSH settings changed.'
+echo 'Start on the lab VM: docker compose up --build -d'

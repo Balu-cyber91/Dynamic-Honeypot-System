@@ -18,5 +18,3 @@ storage/*_state.json
 storage/*_state.json.tmp
 honeypot/honeyfs_overlay/*
 !honeypot/honeyfs_overlay/.gitkeep
-
-.gateway/

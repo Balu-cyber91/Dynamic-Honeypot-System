@@ -1,10 +1,8 @@
-"""Session summaries and refreshable Cowrie and gateway activity views."""
+"""Session summaries and refreshable Cowrie activity views."""
 
-import os
-import sqlite3
-from contextlib import closing
 from datetime import datetime, timezone
-from pathlib import Path
+
+import sqlite3
 
 import pandas as pd
 import plotly.express as px
@@ -22,7 +20,7 @@ def table(frame: pd.DataFrame) -> None:
     labels = {key: key.replace('_', ' ').title().replace(' Id', ' ID') for key in frame.columns}
     labels.update(src_ip='Source IP', predicted_category='Classification', command_text='Command',
                   risk_level='Risk', response_mode='Mode', prediction_confidence='Confidence',
-                  duration_seconds='Duration', total_commands='Commands', timestamp='Time', time_utc='Time (UTC)')
+                  duration_seconds='Duration', total_commands='Commands', timestamp='Time')
     st.dataframe(frame, hide_index=True, column_config=labels, height=min(405, 38 + 35 * len(frame)))
 
 
@@ -128,60 +126,16 @@ FEEDS = {
 }
 
 
-def gateway_snapshot(path: str, source_ip: str) -> tuple[dict, pd.DataFrame]:
-    """Read filtered totals and recent events from the same read-only snapshot."""
-    where = ' WHERE src_ip = ?' if source_ip else ''
-    params = (source_ip,) if source_ip else ()
-    uri = Path(path).absolute().as_uri() + '?mode=ro'
-    with closing(sqlite3.connect(uri, uri=True, timeout=1)) as audit:
-        audit.row_factory = sqlite3.Row
-        audit.execute('BEGIN')
-        totals = audit.execute('''SELECT
-            COUNT(DISTINCT CASE WHEN status = 'connected' AND route = 'real' THEN connection_id END) AS real,
-            COUNT(DISTINCT CASE WHEN status = 'connected' AND route = 'honeypot' THEN connection_id END) AS honeypot,
-            COUNT(DISTINCT CASE WHEN status = 'failed' THEN connection_id END) AS failed,
-            COUNT(CASE WHEN status = 'rejected' THEN 1 END) AS rejected
-            FROM gateway_events''' + where, params).fetchone()
-        rows = audit.execute('''SELECT timestamp AS time_utc, src_ip, username, status, route, reason,
-            connection_id, event_id FROM gateway_events''' + where + ' ORDER BY event_id DESC LIMIT 100', params)
-        return dict(totals), pd.DataFrame([dict(row) for row in rows])
-
-
-def gateway_activity(path: str, source_ip: str) -> None:
-    try:
-        totals, frame = gateway_snapshot(path, source_ip)
-    except (sqlite3.Error, OSError):
-        st.error('Gateway audit unavailable. Check GATEWAY_AUDIT_DB, read permissions and the audit schema, then refresh.')
-        return
-    st.caption(f'Last checked {datetime.now(timezone.utc):%H:%M:%S} UTC · Latest 100 events · Totals for all matching events')
-    for col, (key, label) in zip(st.columns(4), [
-        ('real', 'Connected · real'), ('honeypot', 'Connected · honeypot'),
-        ('failed', 'Failed authentications'), ('rejected', 'Rejected key offers'),
-    ]):
-        col.metric(label, f'{totals[key]:,}')
-    st.caption('Connections count once per outcome. Failed means disconnected before authentication. '
-               'Rejected offers count even if a later key succeeds. Only connected / real confirms backend access. '
-               'Connected / honeypot is a virtual session, not proof of the claimed username.')
-    table(frame)
-
-
 def page_live_monitoring(db: HoneypotDatabase) -> None:
     st.title('Live attack monitoring')
     controls, refresh = st.columns([3, 2])
-    gateway_path = os.getenv('GATEWAY_AUDIT_DB')
-    feeds = list(FEEDS)
-    if gateway_path:
-        feeds.append('Gateway')
-    feed = controls.radio('Activity', feeds, horizontal=True, label_visibility='collapsed')
+    feed = controls.radio('Activity', list(FEEDS), horizontal=True, label_visibility='collapsed')
     enabled = refresh.toggle('Refresh every 5 seconds', value=True)
 
     source_ip = st.text_input('Source IP', placeholder='All sources — enter an exact IP to filter').strip()
 
     @st.fragment(run_every=5 if enabled else None)
     def activity() -> None:
-        if feed == 'Gateway' and gateway_path:
-            gateway_activity(gateway_path, source_ip)
-            return
         query = FEEDS[feed]
         params = ()
         if source_ip:
