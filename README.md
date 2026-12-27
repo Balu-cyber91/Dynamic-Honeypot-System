@@ -4,7 +4,20 @@ An intelligent, modular SSH honeypot system built on [Q-Cowrie](https://github.c
 
 ---
 
-## Docker quick start
+## Optional SSH gateway (Linux Mint lab)
+
+For separate trusted and decoy paths on one SSH address, use the [gateway setup and test guide](docs/SSH_GATEWAY.md). This is a **third, opt-in mode**, not a replacement for either existing deployment. It requires a private SSH backend, per-user authorization and independently verified host keys. Do not disable Mint administrative SSH. Test with `GATEWAY_PORT=10022` on loopback first; only use port 22 on a free, dedicated interface.
+
+| Endpoint in gateway mode | Purpose |
+|---|---|
+| Gateway `22` → unprivileged container `8022` | Public-key-only access. The gateway verifies signed authentication before selecting a fixed backend. |
+| Private real server `2223` | Active username/key pair → same non-root account with its own gateway service credential. No password or agent forwarding. |
+| Isolated adaptive backend `2222` | Unknown username **and** unknown signed key → virtual shell. Known-name mismatches can retry. Revoked keys are rejected. |
+| VM loopback `8501` | **Live Attack Monitoring → Gateway** reads a separate audit database. Only decoy activity goes into the normal session analysis. |
+
+This project never provisions the real server or changes host SSH settings. A failed backend connection or host-key mismatch is a failure, never a reason to switch destinations. See the guide for registration, revocation, key pinning, manual VM checks and rollback.
+
+## Docker quick start (default Cowrie mode)
 
 Use a dedicated, isolated lab VM with Docker Engine and Compose v2. No host Python installation is needed. Run from the repository root. The application containers use UID 1000; ensure that user can write to `storage/`, `reports/generated/`, `honeypot/honeyfs_overlay/`, `ml_engine/models/` and `qcowrie/models/`.
 

@@ -12,7 +12,9 @@ Runs an AsyncSSH server bound to localhost (`127.0.0.1:2222` by default) that:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
+import re
 import logging
 import os
 import uuid
@@ -108,7 +110,10 @@ class HoneypotRuntimeContext:
 class HoneypotSSHServer(asyncssh.SSHServer):
     """AsyncSSH server implementation emulating a Cowrie SSH honeypot."""
 
-    def __init__(self, ctx: HoneypotRuntimeContext, port: int) -> None:
+    def __init__(self, ctx: HoneypotRuntimeContext, port: int,
+                 gateway_public_key: Optional[asyncssh.SSHKey] = None) -> None:
+        self.gateway_public_key = gateway_public_key
+        self.logged = False
         self.ctx = ctx
         self.port = port
         self.session_id = f"ssh_{uuid.uuid4().hex[:12]}"
@@ -123,13 +128,18 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         self.commands_seen: List[str] = []
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
-        if self.ctx.pipeline is not None:
-            self.vfs = self.ctx.pipeline._get_vfs(self.session_id)
         self._conn = conn
         setattr(conn, "_honeypot_server", self)
         peer = conn.get_extra_info("peername")
         if peer:
             self.src_ip = str(peer[0])
+        if self.gateway_public_key is None:
+            self._log_connection()
+
+    def _log_connection(self) -> None:
+        self.logged = True
+        if self.ctx.pipeline is not None:
+            self.vfs = self.ctx.pipeline._get_vfs(self.session_id)
         self.ctx.json_logger.emit(
             {
                 "eventid": "cowrie.session.connect",
@@ -140,6 +150,8 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         )
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
+        if not self.logged:
+            return
         self.ctx.decision_engine.release_session(self.session_id)
         self.ctx.deception_manager.release_session(self.session_id)
         self.ctx.json_logger.emit(
@@ -151,25 +163,50 @@ class HoneypotSSHServer(asyncssh.SSHServer):
             }
         )
 
-    def password_auth_supported(self) -> bool:
+    def public_key_auth_supported(self) -> bool:
+        return self.gateway_public_key is not None
+
+    def validate_public_key(self, username: str, key: asyncssh.SSHKey) -> bool:
+        if self.gateway_public_key is None or key != self.gateway_public_key:
+            return False
+        parts = username.split('|')
+        if (len(parts) != 4 or parts[0] != 'gw1' or not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', parts[1])
+                or not re.fullmatch(r'[0-9a-f]{32}', parts[3])):
+            return False
+        try:
+            ipaddress.ip_address(parts[2])
+        except ValueError:
+            return False
         return True
 
+    def auth_completed(self) -> None:
+        if self.gateway_public_key is None:
+            return
+        # The original peer metadata is part of the relay's signed SSH username.
+        # Do not log probes, the Docker bridge IP or rejected relay connections.
+        _, username, self.src_ip, self.session_id = self._conn.get_extra_info('username').split('|')
+        self._log_connection()
+        self._login_success(username)
+
+    def password_auth_supported(self) -> bool:
+        return self.gateway_public_key is None
+
+    def _login_success(self, username: str) -> None:
+        self.usernames_tried.add(username)
+        self.username = self.vfs.username = username
+        self.vfs.cwd = '/root' if username == 'root' else f'/home/{username}'
+        self.success_logins += 1
+        self.ctx.json_logger.emit({
+            'eventid': 'cowrie.login.success', 'session': self.session_id,
+            'src_ip': self.src_ip, 'dst_port': self.port, 'username': username,
+        })
+
     def validate_password(self, username: str, password: str) -> bool:
+        if self.gateway_public_key is not None:
+            return False
         self.usernames_tried.add(username)
         if (username, password) in DEFAULT_HONEY_CREDS:
-            self.username = username
-            self.vfs.username = username
-            self.vfs.cwd = "/root" if username == "root" else f"/home/{username}"
-            self.success_logins += 1
-            self.ctx.json_logger.emit(
-                {
-                    "eventid": "cowrie.login.success",
-                    "session": self.session_id,
-                    "src_ip": self.src_ip,
-                    "dst_port": self.port,
-                    "username": username,
-                }
-            )
+            self._login_success(username)
             return True
 
         self.failed_logins += 1
@@ -297,13 +334,14 @@ async def start_honeypot_server(
     port: int = 2222,
     ctx: Optional[HoneypotRuntimeContext] = None,
     host_key_path: str | Path = "logs/ssh_host_key",
+    gateway_public_key: Optional[asyncssh.SSHKey] = None,
 ) -> asyncssh.SSHAcceptor:
     """Starts the sandboxed SSH honeypot server on `host:port`."""
     runtime = ctx or HoneypotRuntimeContext()
-    key_file = ensure_host_key(host_key_path)
+    key_file = Path(host_key_path) if gateway_public_key is not None else ensure_host_key(host_key_path)
 
     def server_factory() -> HoneypotSSHServer:
-        return HoneypotSSHServer(runtime, port)
+        return HoneypotSSHServer(runtime, port, gateway_public_key)
 
     async def process_factory(process: asyncssh.SSHServerProcess) -> None:
         await handle_ssh_client(process, runtime, port)
@@ -314,6 +352,9 @@ async def start_honeypot_server(
         port,
         server_host_keys=[str(key_file)],
         process_factory=process_factory,
+        config=None, agent_forwarding=False, x11_forwarding=False,
+        host_based_auth=False, gss_auth=False, gss_kex=False,
+        password_auth=gateway_public_key is None, kbdint_auth=gateway_public_key is None,
         max_line_length=4096,
         login_timeout=30,
     )

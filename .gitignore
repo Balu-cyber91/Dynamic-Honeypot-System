@@ -35,3 +35,6 @@ storage/*_state.json.tmp
 logs/ssh_host_key*
 honeypot/honeyfs_overlay/*
 !honeypot/honeyfs_overlay/.gitkeep
+
+# Gateway registry, audit and service credentials
+.gateway/

@@ -1,0 +1,65 @@
+# Optional third layer: docker-compose.yml + docker-compose.adaptive.yml + this file.
+# The real account server is administered separately and never published by this project.
+services:
+  backend:
+    ports: !reset []
+    networks: !override [decoy_private]
+    environment:
+      SSH_HOST_KEY_PATH: /decoy/host
+      GATEWAY_RELAY_PUBLIC_KEY: /decoy/relay.pub
+    volumes:
+      - type: bind
+        source: ./.gateway/decoy
+        target: /decoy
+        read_only: true
+        bind: {create_host_path: false}
+
+  gateway:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.gateway
+    image: local/ssh-honeypot-gateway:lab
+    command: python -m gateway.server
+    depends_on: [backend]
+    ports:
+      - "${GATEWAY_BIND_IP:-127.0.0.1}:${GATEWAY_PORT:-22}:8022"
+    networks: [gateway_front, decoy_private, real_private]
+    environment:
+      GATEWAY_REAL_HOST: ${GATEWAY_REAL_HOST:-real-ssh}
+      GATEWAY_REAL_PORT: ${GATEWAY_REAL_PORT:-2223}
+    volumes:
+      - type: bind
+        source: ./.gateway/config
+        target: /registry
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./.gateway/audit
+        target: /audit
+        bind: {create_host_path: false}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    restart: unless-stopped
+
+  dashboard:
+    ports: !override
+      - "127.0.0.1:8501:8501"
+    environment:
+      GATEWAY_AUDIT_DB: /audit/gateway.db
+    volumes:
+      - type: bind
+        source: ./.gateway/audit
+        target: /audit
+        read_only: true
+        bind: {create_host_path: false}
+    depends_on: [gateway]
+
+networks:
+  gateway_front:
+  decoy_private:
+    internal: true
+  real_private:
+    external: true
+    name: ${GATEWAY_REAL_NETWORK:-honeypot_real_private}
