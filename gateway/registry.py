@@ -49,16 +49,17 @@ class Registry:
             return db.execute('''SELECT username, fingerprint, registered_at, revoked_at
                 FROM trusted_keys ORDER BY username, registered_at''').fetchall()
 
-    def decide(self, username: str, fingerprint: str) -> str:
-        if not USERNAME.fullmatch(username):
-            return 'deny'
-        # Preserve revoked names and keys as tombstones. Never send a known identity
-        # to the decoy, even when a different key is offered first by an agent.
+    def has_active_account(self, username: str) -> bool:
+        """Only decides whether to request keys, never whether to grant real access."""
+        if not USERNAME.fullmatch(username) or username == 'root':
+            return False
         with closing(self._open()) as db:
-            rows = db.execute('''SELECT username, fingerprint, revoked_at FROM trusted_keys
-                WHERE username=? OR fingerprint=?''', (username, fingerprint)).fetchall()
-        if not rows:
-            return 'honeypot'
-        if username != 'root' and (username, fingerprint, None) in rows:
-            return 'real'
-        return 'deny'
+            return db.execute('''SELECT 1 FROM trusted_keys WHERE username=?
+                AND revoked_at IS NULL LIMIT 1''', (username,)).fetchone() is not None
+
+    def matches(self, username: str, fingerprint: str) -> bool:
+        if not fingerprint or not USERNAME.fullmatch(username) or username == 'root':
+            return False
+        with closing(self._open()) as db:
+            return db.execute('''SELECT 1 FROM trusted_keys WHERE username=?
+                AND fingerprint=? AND revoked_at IS NULL''', (username, fingerprint)).fetchone() is not None

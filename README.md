@@ -10,12 +10,89 @@ For separate trusted and decoy paths on one SSH address, use the [gateway setup 
 
 | Endpoint in gateway mode | Purpose |
 |---|---|
-| Gateway `22` → unprivileged container `8022` | Public-key-only access. The gateway verifies signed authentication before selecting a fixed backend. |
+| Gateway `22` → unprivileged container `8022` | Only a valid signature for an active registered username/key pair can authorize real SSH. A shell prompt alone does not prove real access. |
 | Private real server `2223` | Active username/key pair → same non-root account with its own gateway service credential. No password or agent forwarding. |
-| Isolated adaptive backend `2222` | Unknown username **and** unknown signed key → virtual shell. Known-name mismatches can retry. Revoked keys are rejected. |
+| Isolated adaptive backend `2222` | Names without active registrations enter the virtual shell without a key. Registered names may retry keys, then use a prompt-free keyboard-interactive fallback to the decoy. Password authentication stays disabled. |
 | VM loopback `8501` | **Live Attack Monitoring → Gateway** reads a separate audit database. Only decoy activity goes into the normal session analysis. |
 
-This project never provisions the real server or changes host SSH settings. A failed backend connection or host-key mismatch is a failure, never a reason to switch destinations. See the guide for registration, revocation, key pinning, manual VM checks and rollback.
+Confirm **Live Attack Monitoring → Gateway → `connected` / `real`** before trusting a session. Keyless guests appear as `connected` / `honeypot`. Clients that refuse the guest method may disconnect. This policy applies only at the gateway, not to Mint's own SSH service. This project never provisions the real server or changes host SSH settings. A failed backend connection or host-key mismatch is a failure, never a reason to switch destinations. See the guide for registration, revocation, key pinning, manual VM checks and rollback.
+
+## Trusted-user registration and revocation
+
+These steps apply **only to gateway mode**. Run `./gateway-admin.sh` from the project root on Linux Mint. The example uses the existing non-root account `bobu` on the private SSH server. `BOBU` in an SSH key comment is a label, not the account name.
+
+### 1. Initialize the gateway on Mint (once)
+
+Skip this step if the registry is already initialized. Follow the [private backend setup](docs/SSH_GATEWAY.md#3-prepare-isolated-infrastructure) first. Obtain the **real server's host public key** from its administrator, save it as `~/real_host.pub`, and compare its fingerprint with the server console over a trusted channel. Do not use the user's `project.pub` here.
+
+```bash
+ssh-keygen -lf ~/real_host.pub
+./gateway-admin.sh init < ~/real_host.pub
+./gateway-admin.sh host-key
+```
+
+`host-key` prints the gateway's own public host key. Give it to clients over a trusted channel so they can verify the gateway before connecting.
+
+### 2. Prepare the user's public key on Kali
+
+If `project` and `project.pub` already exist, **skip key generation**. Otherwise, run this in a private directory and choose a passphrase:
+
+```bash
+ssh-keygen -t ed25519 -f project -C "BOBU"
+```
+
+Display the public key's fingerprint on Kali:
+
+```bash
+ssh-keygen -lf project.pub
+```
+
+Transfer **only `project.pub`** to the Mint administrator as `~/project.pub` using a trusted management channel. Keep `project` (the private key) and its passphrase on Kali. Do not put either in the repository.
+
+### 3. Register the key on Mint and authorize the backend account
+
+Compare the first command's SHA256 fingerprint with the one shown on Kali. Confirm the key owner's identity before running `add`.
+
+```bash
+ssh-keygen -lf ~/project.pub
+./gateway-admin.sh add bobu < ~/project.pub
+./gateway-admin.sh list
+```
+
+`list` shows the username, fingerprint, registration time and status. Confirm the expected fingerprint is `active`. Use a lowercase account name of up to 32 characters. The registry rejects `root` and duplicate fingerprints.
+
+**Registration alone does not create a server account.** `add` prints a separate gateway-generated public authorization line beginning with `restrict,pty`. Have the private server administrator append that complete line to **only** `bobu`'s `~/.ssh/authorized_keys` on the backend listening on port `2223`. Do not overwrite existing entries or change Mint's administrative SSH configuration. To retrieve the line again:
+
+```bash
+./gateway-admin.sh backend-key bobu
+```
+
+### 4. Verify a new connection from Kali
+
+After [starting the gateway and pinning its host key](docs/SSH_GATEWAY.md#5-start-the-optional-mode-safely), replace `MINT_LAB_IP` with the gateway's private lab address. This example uses the pilot port `10022` and the dedicated known-hosts file from the guide. Use `22` only if the gateway is actually bound there.
+
+```bash
+ssh -p 10022 -i ./project -o IdentitiesOnly=yes -o ControlPath=none \
+  -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes \
+  -o UserKnownHostsFile=~/.ssh/mint_lab_known_hosts bobu@MINT_LAB_IP
+```
+
+In **Live Attack Monitoring → Gateway**, match the username, source IP, time and connection ID. Look for `verified` followed by `connected` / `real`. A shell prompt alone is not proof of real access. Do not enter secrets into an unverified session.
+
+### 5. Revoke or rotate a key on Mint
+
+Find the exact key with `list`. Replace the quoted placeholder with the **full client fingerprint**, including `SHA256:`. Do not use the gateway or backend host fingerprint.
+
+```bash
+./gateway-admin.sh list
+./gateway-admin.sh revoke bobu 'SHA256:REPLACE_WITH_FULL_CLIENT_FINGERPRINT'
+./gateway-admin.sh list
+```
+
+Confirm that the entry shows `revoked`. No gateway restart is needed for new connections. Reconnect using only the revoked key: the result must be a decoy session or a disconnect, never `connected` / `real`. **Revocation does not terminate existing shells.** For urgent removal, have the backend administrator end those sessions separately.
+
+- **Rotate a key:** Register a new, independently verified `.pub` for `bobu`, verify a fresh real connection, then revoke the old fingerprint. Revoked fingerprints cannot be reused.
+- **Remove a user's access:** Revoke every active fingerprint for that username and remove its gateway authorization line from the private backend. Other active keys remain valid until revoked.
 
 ## Docker quick start (default Cowrie mode)
 

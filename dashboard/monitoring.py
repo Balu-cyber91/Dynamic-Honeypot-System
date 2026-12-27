@@ -160,7 +160,8 @@ def gateway_activity(path: str, source_ip: str) -> None:
     ]):
         col.metric(label, f'{totals[key]:,}')
     st.caption('Connections count once per outcome. Failed means disconnected before authentication. '
-               'Rejected key offers count individually, even if a later key succeeds. Verified is a route decision, not a backend connection.')
+               'Rejected offers count even if a later key succeeds. Only connected / real confirms backend access. '
+               'Connected / honeypot is a virtual session, not proof of the claimed username.')
     table(frame)
 
 

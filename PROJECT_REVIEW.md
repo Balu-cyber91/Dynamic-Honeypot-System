@@ -83,12 +83,14 @@ The backend and dashboard share `storage/honeypot.db`. The backend saves its log
 ```mermaid
 flowchart TD
     A[SSH gateway on dedicated port 22] --> B[Check username and public-key registry]
-    B -->|Known mismatch or revocation| C[Reject offer and allow another key]
-    B -->|Eligible key| D[AsyncSSH verifies signature]
-    D -->|No valid proof| E[No backend access]
+    B -->|No active registration| H[Pinned adaptive decoy on 2222]
+    B -->|Registered name| C[Allow public key retries]
+    C -->|Matching key| D[AsyncSSH verifies signature]
+    D -->|Invalid| C
+    C -->|Guest method selected| H
+    C -->|Client stops retrying without fallback| E[No backend access]
     D -->|Verified| F{Recheck registration}
     F -->|Active pair| G[Pinned private SSH server on 2223]
-    F -->|Unknown name and unknown key| H[Pinned adaptive decoy on 2222]
     F -->|Policy changed to deny| E
     G --> I[Matching non-root account and dedicated service key]
     H --> J[Decoy events and 25 features]
@@ -100,11 +102,11 @@ flowchart TD
     K --> N[Honeypot database and precautions]
 ```
 
-**Authentication versus authorization.** Offering a public key is not proof of possession. AsyncSSH verifies a signature over the SSH session authentication request. The application checks the username and fingerprint against the registry again after verification and before relaying a channel. A rejected first offer does not force a registered user into the decoy. A revoked key stays reserved even if offered under another name. IP, risk and Q-values never authorize access.
+**Authentication versus authorization.** Offering a public key is not proof of possession. AsyncSSH verifies a signature over the SSH session authentication request. The application checks the username and fingerprint against the registry again after verification and before relaying a channel. A rejected first offer does not force a registered user into the decoy. If there are no active keys for a name, the gateway admits only a guest to the virtual shell. For active names the client can switch to a prompt-free keyboard-interactive guest method after unsuccessful key attempts. This discards any prior key candidate. Clients that refuse that fallback may disconnect. A revoked key never authorizes real access. IP, risk and Q-values never authorize access.
 
 **Two SSH connections, not transparent pass-through.** The gateway terminates the client connection. It pins the destination host key and uses a different gateway-generated credential per real backend account. Only the dedicated relay credential may pass the original IP, username and connection ID into the decoy. If either backend rejects authentication or host verification fails, the gateway does not try the other destination. It does not request user passwords or private keys. The gateway itself must be trusted because it handles plaintext session streams and holds backend service credentials.
 
-**Data separation.** The operator registry and `gateway_events` audit database are independent of the eight honeypot tables. **Live Attack Monitoring → Gateway** distinguishes rejected key offers, unverified disconnects, verified decisions and successful backend connections. Real shell commands do not feed the classifier. Failed gateway offers are not converted into Cowrie password failures. A signed decoy login is a virtual login, not a real compromise. The existing 95.67% test accuracy says nothing about gateway security.
+**Data separation.** The operator registry and `gateway_events` audit database are independent of the eight honeypot tables. **Live Attack Monitoring → Gateway** distinguishes rejected key offers, unverified disconnects, verified decisions and successful backend connections. Real shell commands do not feed the classifier. Failed gateway offers are not converted into Cowrie password failures. A decoy login represents a virtual guest. The gateway signs the relay identity, but the original guest username is not verified. Check `connected` / `real` or `connected` / `honeypot` in the Gateway feed, not just the shell prompt. The existing 95.67% test accuracy says nothing about gateway security.
 
 **Proposed experiment, not a measured result.** In a VM-only trial, record the intended identity, observed route, backend account, audit ID and presence of a decoy record for each test. Report unauthorized real connections divided by untrusted trials, real sessions present in decoy telemetry divided by authorized trials, authorized success rate, and median and p95 added connection latency versus direct access. Distinguish policy rejection from backend outage. A zero-error finite trial is not a security proof. Unknown names with unrelated keys may include legitimate typing errors, and registered names can be inferred from behavior. This mode does not capture password-only sessions or support every SSH channel type. Deployment and the test matrix are in the [gateway lab guide](docs/SSH_GATEWAY.md).
 
@@ -575,7 +577,7 @@ A direct inspection of the saved CSV found the following:
 | [Q-Cowrie](qcowrie/q_cowrie/q_engine.py) | `select_action()`, `update()`, `calculate_reward()` | Implements action selection, learning and reward calculation |
 | [Deception](adaptive_engine/deception_manager.py) | `apply()`, `_write_overlay_file()` | Simulates responses and writes selected decoys |
 | [Storage](storage/database.py) | `upsert_session()`, `insert_command()`, `get_overview_metrics()` | Stores session summaries, deduplicates commands and computes totals |
-| [Registry](gateway/registry.py) | `add()`, `revoke()`, `decide()` | Registers public keys, retains revocations and classifies username/key pairs |
+| [Registry](gateway/registry.py) | `add()`, `revoke()`, `has_active_account()`, `matches()` | Registers keys, retains revocations and checks exact active username/key pairs |
 | [Gateway](gateway/server.py) | `validate_public_key()`, `auth_completed()`, `relay()` | Separates key eligibility, verified identity and pinned backend access |
 | [Gateway audit](storage/gateway_audit.py) | `record()` | Stores routing events, not commands, credentials or ML rows |
 | [Monitoring](dashboard/monitoring.py) | `page_overview()`, `page_live_monitoring()`, `gateway_snapshot()` | Shows aggregate counts and refreshable feeds |

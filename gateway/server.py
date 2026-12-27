@@ -1,4 +1,4 @@
-"""Public-key-only SSH terminating gateway. No destination is taken from a client."""
+"""Only signed, registered keys can reach real SSH. Guest sessions are decoy-only."""
 
 import asyncio
 from dataclasses import dataclass
@@ -29,6 +29,7 @@ class GatewaySession(asyncssh.SSHServer):
         self.username = ''
         self.fingerprint = ''
         self.route = 'none'
+        self.decoy_reason = ''
         self.offers = 0
         self.started = False
         self.backend = None
@@ -54,9 +55,31 @@ class GatewaySession(asyncssh.SSHServer):
     def begin_auth(self, username):
         self.username = username if USERNAME.fullmatch(username) else '<invalid>'
         self.fingerprint = ''
+        self.decoy_reason = ''
+        if self.username == '<invalid>':
+            self.record('denied', 'policy_denied')
+            self.conn.abort()
+            return True
+        if not self.registry.has_active_account(username):
+            # Completing SSH without user authentication is safe only on this
+            # decoy-only path. Never upgrade it if a key is registered later.
+            self.decoy_reason = 'no_active_registration'
+            return False
         return True
 
     def public_key_auth_supported(self):
+        return True
+
+    def kbdint_auth_supported(self):
+        return True
+
+    def get_kbdint_challenge(self, username, lang, submethods):
+        # SSH has no 'last key' notification. Let the client exhaust its keys
+        # before selecting this password-free guest method. Forget unsigned probes.
+        self.fingerprint = ''
+        if username != self.username or not USERNAME.fullmatch(username):
+            return False
+        self.decoy_reason = 'no_verified_key'
         return True
 
     def validate_public_key(self, username, key):
@@ -68,28 +91,36 @@ class GatewaySession(asyncssh.SSHServer):
             self.conn.abort()
             return False
         fingerprint = key.get_fingerprint()
-        if username != self.username or self.registry.decide(username, fingerprint) == 'deny':
+        if (self.decoy_reason or username != self.username or
+                not self.registry.matches(username, fingerprint)):
             self.record('rejected', 'unauthorized_key')
             return False
         self.fingerprint = fingerprint
         return True
 
     def auth_completed(self):
-        # This callback runs only after AsyncSSH verifies the signed userauth request.
-        if not self.fingerprint or self.conn.get_extra_info('username') != self.username:
+        if self.conn.get_extra_info('username') != self.username or self.route != 'none':
             self.conn.abort()
             return
-        route = self.registry.decide(self.username, self.fingerprint)
-        if route not in ('real', 'honeypot'):
+        if self.decoy_reason:
+            self.route = 'honeypot'
+            return
+        # Public key is the only remaining method. AsyncSSH has now verified
+        # possession, not merely accepted an unsigned key offer.
+        if not self.registry.matches(self.username, self.fingerprint):
             self.record('denied', 'policy_denied')
             self.conn.abort()
             return
-        self.route = route
-        self.record('verified', 'authorized_key' if route == 'real' else 'unknown_key')
+        self.route = 'real'
+        self.record('verified', 'authorized_key')
 
     def authorized(self):
-        return (not self.disconnected and self.route in ('real', 'honeypot') and
-                self.registry.decide(self.username, self.fingerprint) == self.route)
+        if self.disconnected:
+            return False
+        if self.route == 'honeypot':
+            return bool(self.decoy_reason) and not self.fingerprint
+        return (self.route == 'real' and not self.decoy_reason and
+                self.registry.matches(self.username, self.fingerprint))
 
     async def relay(self, process, real: Endpoint, honeypot: Endpoint):
         if self.started or process.subsystem or not self.authorized():
@@ -124,7 +155,7 @@ class GatewaySession(asyncssh.SSHServer):
                     self.record('denied', 'policy_denied')
                     process.exit(1)
                     return
-                self.record('connected', 'backend_authenticated')
+                self.record('connected', self.decoy_reason or 'backend_authenticated')
                 # Native SSH stream redirection preserves backpressure, terminal signals
                 # and binary output. Never spawn a shell or forward client environment.
                 peer = await backend.create_process(
@@ -163,7 +194,7 @@ async def start_gateway(host: str, port: int, host_key: asyncssh.SSHKey, registr
     return await asyncssh.create_server(
         lambda: GatewaySession(registry, audit), host, port, server_host_keys=[host_key],
         process_factory=handle, encoding=None, line_editor=False, config=None,
-        password_auth=False, kbdint_auth=False, public_key_auth=True, host_based_auth=False,
+        password_auth=False, kbdint_auth=True, public_key_auth=True, host_based_auth=False,
         gss_auth=False, gss_kex=False, agent_forwarding=False, x11_forwarding=False,
         login_timeout=30, allow_scp=False,
     )

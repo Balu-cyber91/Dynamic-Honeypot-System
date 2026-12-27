@@ -10,6 +10,7 @@ from pathlib import Path
 REASON_CODES = frozenset({
     'key_offered', 'key_rejected', 'unknown_key', 'unauthorized_key', 'invalid_signature', 'attempt_limit',
     'auth_failed', 'authentication_failed', 'unauthenticated', 'client_disconnected',
+    'no_active_registration', 'no_verified_key',
     'key_verified', 'signed_auth', 'authorized_key', 'real_route', 'honeypot_route',
     'backend_authenticated', 'backend_connected', 'backend_unavailable', 'backend_timeout',
     'backend_auth_failed', 'host_key_mismatch', 'policy_denied', 'access_denied',
