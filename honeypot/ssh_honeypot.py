@@ -248,7 +248,7 @@ async def handle_ssh_client(
             )
         return deception.stdout
 
-    # Support single-command SSH exec (`ssh -p 22 root@127.0.0.1 "uname -a"`)
+    # Support single-command SSH exec (`ssh -p 2222 root@127.0.0.1 "uname -a"`)
     if process.command:
         out = await process_command(process.command)
         if out:

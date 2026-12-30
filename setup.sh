@@ -30,5 +30,5 @@ if [[ ${1:-} == --demo ]]; then
     prepare python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json --collector-state /app/storage/demo_state.json
 fi
 
-echo 'Setup complete. Check that VM port 22 is free and dashboard access is restricted.'
+echo 'Setup complete. Check that VM port 2222 is free and dashboard access is restricted.'
 echo 'Start on the lab VM: docker compose up --build -d'
