@@ -194,7 +194,10 @@ class AdaptiveDecisionEngine:
                 )
             )
             if self.persist_q_updates and self.q_table_path:
-                self.q_engine.save_q_table(str(self.q_table_path))
+                # Dashboard readers must see a complete policy, even during an update.
+                pending = self.q_table_path.with_suffix(self.q_table_path.suffix + '.tmp')
+                self.q_engine.save_q_table(str(pending))
+                pending.replace(self.q_table_path)
         else:
             q_after = q_before
 

@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
+from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
@@ -21,8 +22,26 @@ from ml_engine.evaluate_model import load_evaluation_report
 from storage.database import HoneypotDatabase
 
 
+LIVE_PREFIX = '[Live virtual shell] '
+INLINE_SOURCE = 'Live virtual shell'
+OTHER_SOURCE = 'Historical / analysis'
+SOURCE_NOTE = (
+    'Live virtual shell marks a reply generated inline, not confirmed delivery or an active connection. '
+    'Unmarked records may be historical, simulated or analysis only.'
+)
+
+
+def response_source(description: object) -> str:
+    if isinstance(description, str) and description.startswith(LIVE_PREFIX):
+        return INLINE_SOURCE
+    return OTHER_SOURCE
+
+
 def _make_table(data: List[List[Any]], col_widths: Optional[List[float]] = None) -> Table:
-    table = Table(data, colWidths=col_widths, repeatRows=1)
+    # Wrap long identifiers and treat recorded text as literal, not ReportLab markup.
+    cell = ParagraphStyle('Cell', fontSize=8.5, leading=10.5)
+    rows = [data[0]] + [[Paragraph(escape(str(value)), cell) for value in row] for row in data[1:]]
+    table = Table(rows, colWidths=col_widths, repeatRows=1)
     table.setStyle(
         TableStyle(
             [
@@ -105,7 +124,8 @@ def generate_honeypot_report(
     story: List[Any] = [
         Paragraph("AI-Driven Dynamic Honeypot Security Report", title_style),
         Paragraph(f"Generated: {generated_at}", body_style),
-        Paragraph("Engine: Q-Cowrie (MDP + Q-Learning) + Random Forest Classifier + SQLite Analytics", body_style),
+        Paragraph("Deployment: AsyncSSH on port 2222 | Q-Cowrie policy | Random Forest classifier", body_style),
+        Paragraph("SQLite snapshot including any historical or sample data. Not a listener status check.", body_style),
         Spacer(1, 0.15 * inch),
     ]
 
@@ -168,17 +188,20 @@ def generate_honeypot_report(
     # 5. Adaptive Deception Responses
     story.append(Paragraph("5. Adaptive Responses & Deception Activity", h2_style))
     if responses:
-        resp_rows = [["Timestamp", "Session", "Mode", "Strategy", "Description"]] + [
+        story.append(Paragraph('Latest 15 records. ' + SOURCE_NOTE, body_style))
+        story.append(Spacer(1, 0.1 * inch))
+        resp_rows = [["Timestamp", "Session", "Source", "Mode", "Strategy", "Description"]] + [
             [
                 str(r["timestamp"])[:19],
                 str(r["session_id"])[:12],
+                response_source(r['description']),
                 r["response_mode"],
-                str(r["deception_strategy"])[:22],
-                str(r["description"])[:36],
+                str(r["deception_strategy"])[:40],
+                (r['description'] or '').removeprefix(LIVE_PREFIX)[:100],
             ]
             for r in responses
         ]
-        story.append(_make_table(resp_rows, col_widths=[1.25 * inch, 0.9 * inch, 0.7 * inch, 1.5 * inch, 2.05 * inch]))
+        story.append(_make_table(resp_rows, col_widths=[inch, .85 * inch, inch, .75 * inch, 1.1 * inch, 1.9 * inch]))
     else:
         story.append(Paragraph("No adaptive responses recorded yet.", body_style))
 

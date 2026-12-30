@@ -1,166 +1,123 @@
 # AI-Driven Dynamic Honeypot System (Q-Cowrie + Random Forest + SQLite)
 
-An intelligent, modular SSH honeypot system built on [Q-Cowrie](https://github.com/shreyasmene06/QCowrie) that combines supervised Machine Learning (Random Forest), Q-Cowrie's tabular Q-Learning engine, dynamic virtual filesystem deception, SQLite persistence, interactive Streamlit/Plotly monitoring, and automated PDF reporting.
+An SSH honeypot for an **isolated, authorized lab VM**. AsyncSSH answers on TCP **2222** with a virtual shell. It records login attempts even when nobody reaches a prompt. For commands, the backend uses the session history to choose and record a virtual response before returning it to the client.
 
----
+There are two Docker services: `backend` and `dashboard`. Neither publishes port **22**, changes host SSH settings, nor routes logins to a real account. A successful login on 2222 means access to the simulation only. Do not expose this intentionally weak endpoint to the Internet or enter real credentials.
 
-## Docker quick start
+## Start on Linux Mint
 
-Use a dedicated, isolated lab VM with Docker Engine and Compose v2. No host Python installation is needed. Run from the repository root. The application containers use UID 1000; ensure that user can write to `storage/`, `reports/generated/`, `honeypot/honeyfs_overlay/`, `ml_engine/models/` and `qcowrie/models/`.
+Install Docker Engine and Docker Compose v2 on the VM. Run commands from the repository root. No host Python installation is needed. The containers run as UID 1000, which needs write access to `storage/`, `qcowrie/models/` and the report output directory `reports/generated/` (or its parent if absent).
 
-1. Check that VM port **2222** is available. Leave administrative SSH on port 22 unchanged. After upgrading, recreate the containers and select port 2222 explicitly in your lab SSH client. Connections to port 22 will not appear in this honeypot.
-2. The dashboard has no built-in authentication and defaults to all IPv4 interfaces. Restrict access to trusted machines. For VM-only access, set `DASHBOARD_BIND_IP=127.0.0.1` in the root `.env` before starting Compose.
-3. For a fresh installation, run `./setup.sh` with the backend stopped. It builds the backend image, prepares missing models and initializes SQLite using temporary containers. It does not change host SSH settings or start listeners. Use `./setup.sh --demo` only if you want five sample sessions in your database.
-4. Start the stack with `docker compose up --build -d`. Check `docker compose ps` and `docker compose logs --tail=50 backend`. The SSH service uses VM port 2222; open `http://<VM_IP>:8501` for monitoring.
-
-**Upgrading:** Back up the database with the stack stopped. Rebuild with `docker compose up --build -d`. Existing databases gain a `sessions.total_events` column automatically. Old rows can only be backfilled from recorded commands, login counts and closure status. No database reset is required.
-
-**Monitoring:** Live Attack Monitoring → Logins groups attempts by session. Three failed passwords in one connection can appear as a single row. Enter the exact source IP to filter before the latest 100 records are selected. Refresh polls SQLite, not the SSH server. Previously imported demo records are preserved.
-
-## Behavior-based precautions
-
-Open **Live Attack Monitoring → Precautions** and filter by the lab source IP. Unlike reading separate log entries, this view links observed login patterns to a recommended defensive check, even if the latest ML prediction is `Benign or Unknown Activity`.
-
-- Three or more failures in one session, or a mix of failed and successful logins, prompts a review of authentication controls.
-- Three or more failures across multiple sessions from one IP can also trigger guidance. The rolling ten-minute window uses session last-event times and counts all failures in those sessions, not exact attempt times. The same sessions may contribute to multiple windows.
-- **Attacker Sessions → Session Detail Inspector** provides category-specific precautions for individual sessions. These are suggestions for the operator, not automatic blocks. A shared IP or a successful decoy login does not prove a real host was compromised.
-
-## Live adaptive SSH on the Linux Mint VM
-
-Use this **instead of** default Cowrie startup to change the connected client's virtual shell. Requires Compose 2.24.4+ and the models prepared by `./setup.sh`. It replaces the SSH endpoint with AsyncSSH, not a Cowrie plugin. Use only on an isolated lab network; the emulated accounts intentionally accept weak lab passwords. The host key differs from Cowrie's. Verify the endpoint before trusting a changed key.
-
-1. Stop the default stack with `docker compose down` (never `-v` for an upgrade). Back up `storage/honeypot.db` while stopped. Leave administrative SSH unchanged.
-2. Adaptive SSH binds to VM loopback by default. For access from another lab VM, set `HONEYPOT_BIND_IP` in the root `.env` to the **Mint VM's private lab interface IPv4 address**. Restrict the dashboard separately with `DASHBOARD_BIND_IP`. Port 2222 must be available on the selected address.
-3. Run on Mint:
+1. Put Mint and the authorized client on an isolated lab network. Check `ip -br addr` on Mint. Make sure TCP 2222 and loopback TCP 8501 are available.
+2. Optional: use `.env.example` as a template for `.env`. On a VM with multiple interfaces, set `HONEYPOT_BIND_IP` to **Mint's private lab IPv4 address**. The default `0.0.0.0` publishes on all IPv4 interfaces. An old setting of `127.0.0.1` prevents access from Kali. Keep `DASHBOARD_BIND_IP=127.0.0.1`: the dashboard has no login screen.
+3. Start the deployment:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.adaptive.yml up --build -d
-docker compose -f docker-compose.yml -f docker-compose.adaptive.yml ps
+docker compose up --build -d
+docker compose ps
 ```
 
-Only `backend` and `dashboard` should run. Use both `-f` arguments for subsequent Compose operations. To switch back, run `docker compose -f docker-compose.yml -f docker-compose.adaptive.yml down`, then `docker compose up --build -d`.
+Wait for both services to become healthy. Open **http://127.0.0.1:8501** in a browser **inside Mint**. The backend prepares a missing Q-table from the bundled Q-Cowrie sample before listening. That initialization does **not** add sample sessions to SQLite. Normal startup loads the tracked Random Forest; it does not retrain it.
 
-Each command is classified with earlier activity. The policy changes a per-connection virtual filesystem and generates a reply. SQLite records the same decision. Delays use an asynchronous wait capped at three seconds. The shell does not execute host commands. Connections are limited to 200 processed commands of up to 4,096 characters each. The `adaptive_runtime` volume holds a separate SSH key and sensitive JSONL audit log. It is not automatically replayed. Monitor disk use. The backend writes to SQLite and the Q-table, so keep the deployment isolated.
+**Optional preparation:** With the stack stopped, `./setup.sh` builds and prepares the database and missing models without starting listeners. If the classifier is missing it trains from the tracked CSV, replacing evaluation outputs. Use `./setup.sh --demo` instead only if you want sample events imported into the working database and processed by the decision engine. Demo records persist. Neither command is required for a normal fresh clone.
 
-**Verify:** In an authorized interactive lab session, compare `ls /opt` with a later listing after `uname -a` and `lscpu`. If the engine selects the reconnaissance strategy, it stages `/opt/internal_ops` in that session. Check **Dynamic Deception Activity → Live replies generated** and the session history. A recorded reply means it was generated, not necessarily delivered. Login events alone are not shell replies. Use the live database, not the sample.
+## Upgrade an existing VM
 
-## Architecture Overview (default Cowrie mode)
+Stop the old project before switching versions. Check that any orphan containers belong to this project before removing them. Do not run two stacks on 2222.
 
-```text
-Attacker (SSH Client)
-  │
-  ▼
-Honeypot Layer (Docker `cowrie/cowrie` on host port 2222 → container port 2222)
-  │  ├─ Emits Cowrie JSONL logs (shared volume; treat raw logs as sensitive)
-  │  └─ Cowrie controls the connected SSH shell
-  ▼
-Log Processing (`backend/log_collector.py`, `log_parser.py`, `feature_extractor.py`)
-  │  └─ Offset-tracked ingestion, password stripping, session grouping, 25 ML features
-  ▼
-Supervised ML (`ml_engine/preprocess.py`, `train_model.py`, `predict_attack.py`, `evaluate_model.py`)
-  │  └─ Random Forest Classifier across 10 attack categories + confidence fallback
-  ▼
-Q-Cowrie State Mapping & RL (`adaptive_engine/state_mapper.py`, `decision_engine.py`)
-  │  └─ Maps 10 ML categories -> Q-Cowrie `AttackState` (S0-S7) & `AttackAction` (A1-A6)
-  │  └─ Reuses `q_cowrie.q_engine.QLearningEngine` for policy queries & online updates
-  ▼
-Dynamic Adaptation (`adaptive_engine/deception_manager.py`)
-  │  ├─ Backend simulations: decoy dirs/files, canary tokens, 1-core CPU throttling,
-  │  │  and Q-Cowrie `ALLOW`/`BLOCK`/`DELAY`/`INSULT` shell responses
-  │  └─ Persistent Cowrie `honeyfs_overlay/` updates (visibility requires Cowrie verification)
-  ▼
-SQLite Storage (`storage/database.py`, `storage/schema.sql`)
-  │  └─ 8 tables: `attackers`, `sessions`, `commands`, `attack_predictions`,
-  │     `ml_classifications`, `q_learning_decisions`, `adaptive_responses`, `system_events`
-  ▼
-Monitoring & Reporting (`dashboard/app.py`, `reports/report_generator.py`)
-     └─ 9-page Streamlit + Plotly dashboard & ReportLab PDF security reports
-```
+1. Run `docker compose down --remove-orphans` in the project directory. **Do not use `-v`**: it can delete the host key and audit volume.
+2. While stopped, back up `storage/` (including SQLite sidecar files if present), `qcowrie/models/`, `.env` and any required Docker volumes outside the repository. Keep the same Compose project name to reuse the volume.
+3. Update the checkout. Review `.env` and clear obsolete `COMPOSE_FILE` overrides. Check `docker compose config --services` lists only `backend` and `dashboard`.
+4. Run `docker compose up --build -d --remove-orphans`. Existing session history is retained; a missing `sessions.total_events` column is added automatically.
 
----
-
-## Folder Structure
-
-```text
-Final_Project/
-├── qcowrie/                    # Preserved upstream Q-Cowrie repository (MIT License)
-├── honeypot/
-│   ├── virtual_fs.py           # Sandboxed per-session Debian 11 virtual filesystem
-│   ├── ssh_honeypot.py         # Live adaptive SSH endpoint and test simulator
-│   └── honeyfs_overlay/        # Persistent decoy overlay for Cowrie Docker mounts
-├── backend/
-│   ├── log_collector.py        # Offset-tracked JSONL reader with deduplication
-│   ├── log_parser.py           # Defensive Cowrie JSON parser & session grouper
-│   ├── feature_extractor.py    # 25-feature extractor for ML classification
-│   └── main.py                 # End-to-end CLI (`--mode ingest` / `tail` / `daemon`)
-├── ml_engine/
-│   ├── dataset/                # Synthetic demonstration CSV dataset
-│   ├── models/                 # Trained Random Forest bundle & evaluation JSON
-│   ├── generate_synthetic_dataset.py
-│   ├── preprocess.py
-│   ├── train_model.py
-│   ├── predict_attack.py
-│   └── evaluate_model.py
-├── adaptive_engine/
-│   ├── state_mapper.py         # 10 ML categories -> Q-Cowrie S0-S7 / A1-A6 mapping
-│   ├── decision_engine.py      # Reuses Q-Cowrie `QLearningEngine` & reward schema
-│   └── deception_manager.py    # Applies active-session & honeyfs_overlay adaptations
-├── storage/
-│   ├── schema.sql
-│   └── database.py
-├── dashboard/
-│   └── app.py                  # 9-page Streamlit + Plotly dashboard
-├── reports/
-│   └── report_generator.py     # ReportLab PDF security report generator
-├── docker/
-│   ├── cowrie.cfg              # Cowrie container SSH & JSON logging configuration
-│   ├── userdb.txt              # Lab honeypot accounts for Cowrie container
-│   ├── Dockerfile.cowrie       # Distroless Cowrie image (COPY --chown, no shell RUN)
-│   └── Dockerfile.app          # Python 3.12 runtime image for backend & dashboard
-├── docs/
-│   └── PROJECT_ANALYSIS.md     # Source-verified analysis of Q-Cowrie
-├── tests/                      # Unit & end-to-end integration tests
-├── Dockerfile                  # Root Dockerfile for standalone dashboard/app builds
-├── .dockerignore               # Excludes .venv, .git, *.db, and runtime logs
-├── docker-compose.yml          # Multi-container orchestration (cowrie, backend, dashboard)
-├── requirements.txt
-├── pytest.ini
-├── .env.example
-└── DEVELOPMENT_PROGRESS.md
-```
-
----
-
-## Docker operations
-
-| Service | Role | Persistent data |
-|---|---|---|
-| `cowrie` | SSH emulation, host 2222 → container 2222 | Writes the `cowrie_logs` volume; reads the overlay |
-| `backend` | Polls logs, classifies sessions and simulates responses | Writes SQLite, collector state, Q-table and overlay |
-| `dashboard` | Streamlit analytics and PDF export | Reads SQLite and model artifacts; writes generated reports. No raw log mount. |
-
-- Stop without deleting data: `docker compose down`.
-- Rebuild only the dashboard: `docker compose up -d --build --no-deps dashboard`.
-- Export a PDF from **Reports and Analytics**. Model evaluation comes from the saved synthetic test split, not live traffic.
-- The collector saves its read position before the database finishes processing the batch. A crash during that interval can leave gaps in the dashboard. Preserve the original Cowrie logs for comparison.
-- Docker log processing is not an inline enforcement mechanism. Recorded responses describe simulations, not proof of actions taken by Cowrie. Use the adaptive Compose override above for inline virtual replies.
-
-## Testing
-
-Run tests in an isolated container without the deployment's writable bind mounts. From the project root:
+Switching from a different SSH implementation may change the host key. On Mint, obtain the new fingerprint from the running backend:
 
 ```bash
-docker build -f docker/Dockerfile.app -t honeypot-tests .
+docker compose exec -T backend python -c "import asyncssh; print(asyncssh.read_private_key('/app/adaptive/ssh_host_key').get_fingerprint())"
+```
+
+Compare it with the client's prompt using a trusted channel. Do not bypass host-key checking. Only replace an old entry for the verified `[Mint-IP]:2222` endpoint, never the administrative SSH entry.
+
+## Verify from the lab client
+
+Replace `MINT_LAB_IP` with the Mint VM's lab address, not Kali's address or `localhost`.
+
+```bash
+ssh -p 2222 -o PreferredAuthentications=password -o PubkeyAuthentication=no admin@MINT_LAB_IP
+```
+
+- **Login-only check:** Enter three incorrect disposable passwords in one connection. In **Live Attack Monitoring → Logins**, refresh and check the source address. Expect one session with three failures, not three commands. A client may stop earlier or reconnect; count actual prompts and session IDs.
+- **Virtual shell check:** Reconnect using the simulation-only pair `admin` / `admin`. Try `pwd`, `whoami` and `uname -a`, then `exit`. Compare Commands and Responses for that session. The policy may alter a reply. A live marker means a reply was generated, not that the client received it.
+- **Persistence check:** Restart with `docker compose restart backend`, wait for health and verify that history remains. New SSH sessions get fresh virtual filesystems.
+
+### If port 2222 appears closed
+
+Run on Mint:
+
+```bash
+docker compose ps -a
+docker compose port backend 2222
+docker compose logs --tail=80 backend dashboard
+docker compose config
+```
+
+- **Exited or restarting:** Check the first error for a port conflict, missing classifier or unwritable bind mount. Check directory ownership against UID 1000. Do not disable host SSH or make directories world-writable.
+- **Healthy but unreachable:** The health probe checks an SSH banner *inside* the container, not the path from Kali. Verify the published address, the VM network adapter and lab firewall policy. A private address must belong to Mint. After changing `.env`, recreate with `docker compose up -d --force-recreate`. Do not open the port to public networks.
+- **Connected but no logins:** Check the explicit `-p 2222`, refresh the login feed and clear filters. TCP probes can create connections without an authentication attempt. Internal loopback banner checks are excluded. Dashboard health checks only verify Streamlit HTTP availability.
+- **Unexpected sessions:** Check timestamps, historical imports and source addresses. The login feed shows the latest 100 matching sessions with authentication activity; Overview includes historical records. Multiple predictions can belong to one session.
+
+## Workflow
+
+```mermaid
+flowchart TD
+    A[Lab client on TCP 2222] --> B[AsyncSSH backend]
+    B --> C[JSONL audit and inline session processing]
+    C --> D[25 numerical features]
+    D --> E[Random Forest: 10 categories]
+    E --> F[Q-Cowrie: 8 states and 6 actions]
+    F --> G[Response rules and virtual filesystem]
+    G -->|Virtual reply| B
+    C --> H[(SQLite)]
+    G --> H
+    F --> I[Persistent Q-table]
+    H --> J[Streamlit on Mint port 8501]
+    I --> J
+    J --> K[PDF report]
+```
+
+[AsyncSSH](honeypot/ssh_honeypot.py) formats Cowrie-compatible events. The [pipeline](backend/main.py) processes them directly, without polling or replaying its audit file. It merges earlier logins and commands by connection ID. Separate `ingest` and `tail` modes remain available for compatible external logs; never import the live audit stream into the same database.
+
+The [classifier](ml_engine/predict_attack.py) estimates Reconnaissance, Brute Force, Initial Access, Privilege Escalation, Tool Transfer, Malware Deployment, Persistence, Resource Hijacking, Data Exfiltration, or Benign or Unknown Activity. Scores below 0.40 fall back to Benign or Unknown Activity. The [synthetic dataset](ml_engine/dataset/synthetic_honeypot_sessions.csv) has 1,200 rows, 120 per class. The saved 200-tree forest trained on 900 rows and matched **287/300 (95.67%)** held-out synthetic labels. [Evaluation metrics](ml_engine/models/evaluation_metrics.json) do not measure real-world detection or attack prevention.
+
+[Q-Cowrie](qcowrie/) updates state-action values online, not the forest. The [decision engine](adaptive_engine/decision_engine.py) and [deception manager](adaptive_engine/deception_manager.py) combine policy and response rules to Allow, Block, Delay or Insult. These four virtual responses are distinct from the six Q-actions. Simulated files and system information can change during the connection. Commands are not passed to a host shell. Delays are capped at three seconds; processing is limited to 200 commands per connection and 4,096 characters per command.
+
+## Dashboard and evidence
+
+- **Overview**, **Live Attack Monitoring** and **Attacker Sessions** show activity, logins, precautions and session details.
+- **Attack Classification** and **Machine Learning Performance** distinguish live predictions from saved evaluation metrics.
+- **Q-Learning Analysis**, **Dynamic Deception Activity** and **Attack Timeline** show decisions, simulated changes and commands.
+- **Reports and Analytics** generates a PDF and displays system events.
+
+**Precautions** checks observed behavior independently of the model. For example, three failed logins across separate sessions from one IP within a ten-minute window can merit review even when each prediction is uncertain. Correlation uses session activity times, not exact per-attempt times. Shared IPs and address changes limit attribution. Advice is not automatic firewall enforcement.
+
+## Persistence and privacy
+
+| Location | Contents |
+|---|---|
+| `storage/honeypot.db` | Working SQLite history, predictions, decisions and responses |
+| `storage/samplehoneypot.db` | Separate demonstration database, not loaded by default |
+| `qcowrie/models/` | Transition matrix and mutable Q-table; use one backend writer |
+| `ml_engine/models/` | Classifier and evaluation artifacts, read-only in normal deployment |
+| `adaptive_runtime` volume | SSH host key and `/app/adaptive/cowrie.json` audit stream |
+| `reports/generated/` | Generated PDF reports |
+
+The live logger omits password fields, but commands, IPs and usernames can contain sensitive information. Protect volumes, backups and exports. Monitor disk space and establish a retention policy. SQLite and audit writes are separate; a crash can leave incomplete records. Stop with `docker compose down`.
+
+## Optional automated checks — lab VM only
+
+Use a disposable image without deployment mounts or external network access. The tests include loopback SSH and model training; they do not verify reachability from another VM.
+
+```bash
+docker build -t honeypot-tests .
 docker run --rm --network none honeypot-tests sh -ec 'cd /app/qcowrie && python scripts/run_offline_training.py && python -m pytest tests && cd /app && python -m pytest tests'
 ```
-
-### Test Coverage
-
-| Test File | Coverage |
-|-----------|----------|
-| `test_log_processing.py` | LogCollector (incremental, rotation, dedup), LogParser, FeatureExtractor |
-| `test_ml_engine.py` | End-to-end ML pipeline (generate → preprocess → train → evaluate → predict) |
-| `test_adaptive_decision.py` | StateMapper (10 categories, fallbacks), DecisionEngine (Q-table reuse, online updates) |
-| `test_dynamic_adaptation.py` | VirtualFS isolation, DeceptionManager mutations, live SSH loopback session |
-| `test_end_to_end_workflow.py` | Full pipeline: SSH → logs → ML → Q-Learning → deception → SQLite → PDF → Dashboard |
-| `test_storage_pipeline_reports.py` | SQLite deduplication, restart persistence, PDF generation, all 9 dashboard pages |

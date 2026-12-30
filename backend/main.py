@@ -1,14 +1,7 @@
-"""
-Main Backend Orchestrator
+"""Process live AsyncSSH events inline and persist virtual decisions in SQLite.
 
-Connects the full end-to-end AI-Driven Dynamic Honeypot workflow:
-Attacker -> Honeypot / Cowrie JSON Logs -> LogCollector -> CowrieSessionLogParser
--> FeatureExtractor -> Random Forest AttackPredictor -> Q-Cowrie StateMapper
--> AdaptiveDecisionEngine (QLearningEngine) -> DeceptionManager -> SQLite Storage.
-
-Supports:
-- `--mode ingest`: Incremental batch ingestion of Cowrie JSON logs into SQLite.
-- `--mode daemon`: Live sandboxed SSH honeypot + inline SQLite persistence.
+The daemon writes an audit stream but never ingests it again. Explicit ingest
+and tail modes support separate Cowrie-compatible JSONL sources.
 """
 
 from __future__ import annotations
@@ -73,10 +66,15 @@ class HoneypotPipeline:
         self.db = HoneypotDatabase(db_path=db_path)
         self._session_vfs: Dict[str, VirtualFilesystem] = {}
 
-    def _get_vfs(self, session_id: str) -> VirtualFilesystem:
+    def session_filesystem(self, session_id: str) -> VirtualFilesystem:
         if session_id not in self._session_vfs:
             self._session_vfs[session_id] = VirtualFilesystem()
         return self._session_vfs[session_id]
+
+    def release_session(self, session_id: str) -> None:
+        self._session_vfs.pop(session_id, None)
+        self.decision_engine.release_session(session_id)
+        self.deception_manager.release_session(session_id)
 
     def process_live_event(self, line: str) -> Optional[DeceptionActionResult]:
         """Persist one event and return the exact virtual reply, without replaying the log."""
@@ -85,7 +83,7 @@ class HoneypotPipeline:
             raise ValueError('Invalid live SSH event')
         session = self.parser.group_by_session([event])[event.session_id]
         if event.eventid == 'cowrie.login.success' and event.username:
-            vfs = self._get_vfs(event.session_id)
+            vfs = self.session_filesystem(event.session_id)
             vfs.username = event.username
             vfs.cwd = '/root' if event.username == 'root' else f'/home/{event.username}'
         return self.process_session(session, live=True).get('reply')
@@ -93,7 +91,7 @@ class HoneypotPipeline:
     def process_session(self, session: ParsedSession, incremental: bool = True, *, live: bool = False) -> Dict[str, Any]:
         """Runs ML classification, Q-Learning decision, deception, and SQLite storage for a session."""
         reply = None
-        vfs = self._get_vfs(session.session_id)
+        vfs = self.session_filesystem(session.session_id)
 
         existing_sess = self.db.fetch_all(
             """
@@ -312,11 +310,6 @@ class HoneypotPipeline:
                     description=deception.description,
                 )
 
-        if merged_is_closed:
-            self._session_vfs.pop(session.session_id, None)
-            self.decision_engine.release_session(session.session_id)
-            self.deception_manager.release_session(session.session_id)
-
         # Derive authoritative cumulative reward and latest Q-state from SQLite
         rew_rows = self.db.fetch_all(
             "SELECT COALESCE(SUM(reward), 0.0) AS total_rew FROM q_learning_decisions WHERE session_id = ?",
@@ -352,6 +345,9 @@ class HoneypotPipeline:
             total_reward=session_reward,
             total_events=total_events,
         )
+
+        if merged_is_closed and not live:
+            self.release_session(session.session_id)
 
         return {
             "session_id": session.session_id,
@@ -414,7 +410,7 @@ async def run_daemon(
 
 
 async def run_log_tail(pipeline: HoneypotPipeline, poll_interval: float = 2.0) -> None:
-    """Continuously tails Cowrie JSON logs (ideal alongside Dockerized Cowrie)."""
+    """Continuously tails Cowrie JSON logs from an external source."""
     pipeline.db.log_system_event(
         component="backend.tail",
         severity="INFO",
@@ -430,7 +426,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
     parser = argparse.ArgumentParser(description="AI-Dynamic-Honeypot Backend Orchestrator")
-    parser.add_argument("--mode", choices=["ingest", "daemon", "tail"], default="ingest", help="Execution mode.")
+    parser.add_argument("--mode", choices=["ingest", "daemon", "tail"], default="daemon", help="Execution mode.")
     parser.add_argument("--logs", type=str, default=os.getenv("COWRIE_LOG_PATH", "logs/cowrie.json"))
     parser.add_argument(
         "--collector-state",
@@ -443,6 +439,7 @@ def main() -> None:
     parser.add_argument("--host", type=str, default=os.getenv("HONEYPOT_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.getenv("HONEYPOT_PORT", "2222")))
     parser.add_argument("--reset-offset", action="store_true", help="Re-read log file from offset 0.")
+    parser.add_argument("--no-overlay", action="store_true", help="Disable filesystem overlay writes for imports.")
     args = parser.parse_args()
 
     pipeline = HoneypotPipeline(
@@ -451,7 +448,9 @@ def main() -> None:
         db_path=args.db,
         model_path=args.model,
         q_table_path=args.q_table,
-        honeyfs_overlay_dir=None if args.mode == "daemon" else "honeypot/honeyfs_overlay",
+        honeyfs_overlay_dir=(
+            None if args.mode == "daemon" or args.no_overlay else "honeypot/honeyfs_overlay"
+        ),
     )
 
     if args.mode == "ingest":

@@ -1,4 +1,4 @@
-"""Session summaries and refreshable Cowrie activity views."""
+"""Session history and refreshable SQLite activity views for AsyncSSH."""
 
 from datetime import datetime, timezone
 
@@ -8,9 +8,16 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from reports.report_generator import SOURCE_NOTE, response_source
 from storage.database import HoneypotDatabase
 
 RISK = {'Critical': '#FF7585', 'High': '#FFAB76', 'Medium': '#F5CF69', 'Low': '#55D6BB'}
+
+
+def response_history(frame: pd.DataFrame) -> pd.DataFrame:
+    history = frame.copy()
+    history.insert(0, 'Source', history['description'].map(response_source))
+    return history
 
 
 def table(frame: pd.DataFrame) -> None:
@@ -20,13 +27,16 @@ def table(frame: pd.DataFrame) -> None:
     labels = {key: key.replace('_', ' ').title().replace(' Id', ' ID') for key in frame.columns}
     labels.update(src_ip='Source IP', predicted_category='Classification', command_text='Command',
                   risk_level='Risk', response_mode='Mode', prediction_confidence='Confidence',
-                  duration_seconds='Duration', total_commands='Commands', timestamp='Time')
+                  duration_seconds='Duration', total_commands='Commands', timestamp='Time',
+                  qcowrie_state='Q-Cowrie state', qcowrie_action='Q-Cowrie action',
+                  applies_to_active_session='Active session (plan)', delay_seconds='Planned delay',
+                  requires_new_cowrie_session='New session (legacy flag)', dst_port='Destination port')
     st.dataframe(frame, hide_index=True, column_config=labels, height=min(405, 38 + 35 * len(frame)))
 
 
 def page_overview(db: HoneypotDatabase) -> None:
     st.title('Security overview')
-    st.caption('All recorded SSH sessions · Refresh for the latest snapshot')
+    st.caption('All recorded sessions · Includes historical and sample data when present. Refresh to reload SQLite.')
     totals = db.get_overview_metrics()
     counts = db.fetch_all('''SELECT COALESCE(SUM(failed_logins), 0) AS failures,
         COUNT(CASE WHEN risk_level IN ('High', 'Critical') THEN 1 END) AS elevated FROM sessions''')[0]
@@ -50,17 +60,18 @@ def page_overview(db: HoneypotDatabase) -> None:
         fig.update_traces(textposition='outside', cliponaxis=False, hovertemplate='%{y}: %{x}<extra></extra>')
         fig.update_layout(bargap=.42, xaxis_visible=False, yaxis_title=None, height=290,
                           margin=dict(l=5, r=45, t=12, b=12))
-        st.plotly_chart(fig, theme=None)
+        st.plotly_chart(fig)
     with right.container(border=True):
         st.subheader('Risk distribution')
         risks = pd.DataFrame(db.fetch_all('SELECT risk_level AS Risk, COUNT(*) AS Sessions FROM sessions GROUP BY risk_level'))
         fig = px.pie(risks, names='Risk', values='Sessions', color='Risk', color_discrete_map=RISK, hole=.72)
-        fig.update_traces(textinfo='none', marker_line_width=2, marker_line_color='#0B111A')
+        fig.update_traces(textinfo='none', hovertemplate='%{label}: %{value} (%{percent})<extra></extra>')
         fig.update_layout(height=290, margin=dict(l=5, r=5, t=12, b=5),
                           legend=dict(orientation='h', x=.5, xanchor='center', y=-.04),
                           annotations=[dict(text=f"<b>{totals['total_sessions']:,}</b><br>sessions", showarrow=False)])
-        st.plotly_chart(fig, theme=None)
-    st.subheader('Recent sessions')
+        st.plotly_chart(fig)
+    st.subheader('Recently updated sessions')
+    st.caption('Latest 15 updates · Last event shows recorded activity, not connection status.')
     table(pd.DataFrame(db.fetch_all('''SELECT end_time AS last_event, src_ip, failed_logins, total_commands,
         risk_level, predicted_category, session_id FROM sessions ORDER BY updated_at DESC LIMIT 15''')))
     with st.expander('Model and response totals'):
@@ -128,6 +139,7 @@ FEEDS = {
 
 def page_live_monitoring(db: HoneypotDatabase) -> None:
     st.title('Live attack monitoring')
+    st.caption('Auto-refresh reads SQLite, not the SSH listener. Earlier sessions and sample records can appear here.')
     controls, refresh = st.columns([3, 2])
     feed = controls.radio('Activity', list(FEEDS), horizontal=True, label_visibility='collapsed')
     enabled = refresh.toggle('Refresh every 5 seconds', value=True)
@@ -149,7 +161,15 @@ def page_live_monitoring(db: HoneypotDatabase) -> None:
         except sqlite3.Error:
             st.error('Cannot read activity. Check the database and refresh.')
             return
-        st.caption(f"Last checked {datetime.now(timezone.utc):%H:%M:%S} UTC · Latest 100 records")
+        mode = 'Auto-refresh' if enabled else 'Manual refresh'
+        st.caption(f"{mode} · SQLite checked {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC · "
+                   f"{len(frame)} records shown (limit 100)")
+        if feed == 'Responses':
+            st.caption(SOURCE_NOTE)
+            if not frame.empty:
+                frame = response_history(frame)
+        if feed == 'Commands':
+            st.caption('Recorded command input · Not evidence of execution on the host.')
         if feed == 'Logins':
             st.caption('One row per SSH session. Last event is the most recent session activity, not the time of each password attempt.')
             if not frame.empty:
