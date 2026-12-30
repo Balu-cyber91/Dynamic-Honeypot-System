@@ -14,19 +14,21 @@ if [[ -n $running_backend ]]; then
     echo 'Stop the backend before setup to avoid concurrent model and database writes.' >&2
     exit 1
 fi
-mkdir -p ml_engine/models qcowrie/models reports/generated
+mkdir -p ml_engine/models qcowrie/models honeypot/honeyfs_overlay reports/generated
 docker compose build backend
 prepare() {
     docker compose run --rm --no-deps -T backend "$@"
 }
-if [[ ! -s ml_engine/models/rf_attack_classifier.joblib ]]; then
-    docker compose run --rm --no-deps -T -v "$PWD/ml_engine/models:/app/ml_engine/models:rw" \
-        backend python -m ml_engine.train_model
+if [[ ! -s qcowrie/models/q_table.json ]]; then
+    prepare sh -ec 'cd /app/qcowrie && python scripts/run_offline_training.py'
 fi
-prepare sh docker/start-backend.sh --prepare
+if [[ ! -s ml_engine/models/rf_attack_classifier.joblib ]]; then
+    prepare sh -ec 'python -m ml_engine.generate_synthetic_dataset --samples-per-class 120 && python -m ml_engine.train_model'
+fi
+prepare python -c 'from storage.database import HoneypotDatabase; HoneypotDatabase()'
 if [[ ${1:-} == --demo ]]; then
-    prepare python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json --collector-state /app/storage/demo_state.json --no-overlay
+    prepare python -m backend.main --mode ingest --logs qcowrie/data/sample_cowrie.json --collector-state /app/storage/demo_state.json
 fi
 
-echo 'Setup complete. Check that VM port 2222 is free and dashboard access is restricted.'
+echo 'Setup complete. Check that VM port 22 is free and dashboard access is restricted.'
 echo 'Start on the lab VM: docker compose up --build -d'

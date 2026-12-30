@@ -1,58 +1,77 @@
-# Dedicated lab VM only. No host SSH changes, forwarding or real login backend.
-x-app: &app
-  build: .
-  restart: unless-stopped
-  cap_drop: [ALL]
-  security_opt: [no-new-privileges:true]
-  pids_limit: 128
-  init: true
-  environment:
-    PYTHONUNBUFFERED: '1'
-    PYTHONDONTWRITEBYTECODE: '1'
-
 services:
-  backend:
-    <<: *app
-    container_name: qcowrie-backend
-    command: [sh, docker/start-backend.sh]
+  cowrie:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.cowrie
+    container_name: qcowrie-honeypot
+    restart: unless-stopped
     ports:
-      - "${HONEYPOT_BIND_IP:-0.0.0.0}:2222:2222"
-    environment:
-      PYTHONUNBUFFERED: '1'
-      PYTHONDONTWRITEBYTECODE: '1'
-      SSH_HOST_KEY_PATH: /app/adaptive/ssh_host_key
-      COLLECTOR_STATE_PATH: /app/storage/collector_state.json
+      # Host port 22 must be free on the lab VM.
+      - "0.0.0.0:22:2222"
     volumes:
-      - adaptive_runtime:/app/adaptive
+      - cowrie_logs:/cowrie/cowrie-git/var/log/cowrie
+      - ./docker/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
+      - ./docker/userdb.txt:/cowrie/cowrie-git/etc/userdb.txt:ro
+      - ./honeypot/honeyfs_overlay:/cowrie/cowrie-git/honeyfs/opt/deception:ro
+    read_only: false
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - honeypot_net
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.app
+    container_name: qcowrie-backend
+    restart: unless-stopped
+    command: python -m backend.main --mode tail
+    env_file:
+      - .env.example
+    environment:
+      - COLLECTOR_STATE_PATH=/app/storage/collector_state.json
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - cowrie_logs:/app/logs:ro
       - ./storage:/app/storage
-      - ./ml_engine/models:/app/ml_engine/models:ro
+      - ./honeypot/honeyfs_overlay:/app/honeypot/honeyfs_overlay
+      - ./ml_engine/models:/app/ml_engine/models
       - ./qcowrie/models:/app/qcowrie/models
-    read_only: true
-    tmpfs:
-      - /tmp:size=64m,noexec,nosuid,nodev
-    healthcheck:
-      test: ["CMD", "python", "docker/check-ssh.py"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 60s
+    depends_on:
+      - cowrie
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - honeypot_net
 
   dashboard:
-    <<: *app
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.app
     container_name: qcowrie-dashboard
+    restart: unless-stopped
+    command: streamlit run dashboard/app.py --server.address 0.0.0.0 --server.port 8501 --server.headless true
     ports:
-      - "${DASHBOARD_BIND_IP:-127.0.0.1}:8501:8501"
+      - "${DASHBOARD_BIND_IP:-0.0.0.0}:8501:8501"
+    env_file:
+      - .env.example
+    environment:
+      - PYTHONUNBUFFERED=1
     volumes:
       - ./storage:/app/storage
       - ./reports:/app/reports
       - ./qcowrie/models:/app/qcowrie/models:ro
       - ./ml_engine/models:/app/ml_engine/models:ro
-    healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3).close()"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 30s
+    depends_on:
+      - backend
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - honeypot_net
 
 volumes:
-  adaptive_runtime:
+  cowrie_logs:
+
+networks:
+  honeypot_net:
+    driver: bridge

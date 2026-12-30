@@ -1,7 +1,7 @@
 """
-Adaptive SSH Honeypot Server (Cowrie-Compatible JSON Logging + Live Adaptation)
+Sandboxed Local SSH Honeypot Server (Cowrie-Compatible JSON Logging + Live Adaptation)
 
-The Docker backend serves a virtual shell on container port 2222. It:
+Runs an AsyncSSH server bound to localhost (`127.0.0.1:22` by default) that:
 - Accepts SSH logins (recording failed and successful attempts in Cowrie JSON format).
 - Maintains a per-session isolated `VirtualFilesystem` (never executes host commands).
 - Feeds commands live into `FeatureExtractor`, `AttackPredictor`, `AdaptiveDecisionEngine`,
@@ -118,32 +118,18 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         self.success_logins = 0
         self.usernames_tried: set[str] = set()
         self.start_ts = datetime.now(timezone.utc)
-        self.connected = False
-        self.vfs: VirtualFilesystem
+        self._conn: Optional[asyncssh.SSHServerConnection] = None
+        self.vfs = VirtualFilesystem(hostname=ctx.hostname, username=self.username)
         self.commands_seen: List[str] = []
 
     def connection_made(self, conn: asyncssh.SSHServerConnection) -> None:
-        conn.set_extra_info(honeypot_server=self)
+        if self.ctx.pipeline is not None:
+            self.vfs = self.ctx.pipeline._get_vfs(self.session_id)
+        self._conn = conn
+        setattr(conn, "_honeypot_server", self)
         peer = conn.get_extra_info("peername")
         if peer:
             self.src_ip = str(peer[0])
-        # Local Docker readiness checks read the server banner and disconnect.
-        # Defer only loopback telemetry until an actual SSH authentication request.
-        if self.src_ip not in ('127.0.0.1', '::1'):
-            self._start_session()
-
-    def begin_auth(self, username: str) -> bool:
-        if not self.connected:
-            self._start_session()
-        return True
-
-    def _start_session(self) -> None:
-        self.vfs = (
-            self.ctx.pipeline.session_filesystem(self.session_id)
-            if self.ctx.pipeline
-            else VirtualFilesystem(hostname=self.ctx.hostname, username=self.username)
-        )
-        self.connected = True
         self.ctx.json_logger.emit(
             {
                 "eventid": "cowrie.session.connect",
@@ -154,24 +140,16 @@ class HoneypotSSHServer(asyncssh.SSHServer):
         )
 
     def connection_lost(self, exc: Optional[Exception]) -> None:
-        if not self.connected:
-            return
-        self.connected = False
-        try:
-            self.ctx.json_logger.emit(
-                {
-                    "eventid": "cowrie.session.closed",
-                    "session": self.session_id,
-                    "src_ip": self.src_ip,
-                    "dst_port": self.port,
-                }
-            )
-        finally:
-            if self.ctx.pipeline:
-                self.ctx.pipeline.release_session(self.session_id)
-            else:
-                self.ctx.decision_engine.release_session(self.session_id)
-                self.ctx.deception_manager.release_session(self.session_id)
+        self.ctx.decision_engine.release_session(self.session_id)
+        self.ctx.deception_manager.release_session(self.session_id)
+        self.ctx.json_logger.emit(
+            {
+                "eventid": "cowrie.session.closed",
+                "session": self.session_id,
+                "src_ip": self.src_ip,
+                "dst_port": self.port,
+            }
+        )
 
     def password_auth_supported(self) -> bool:
         return True
@@ -213,19 +191,22 @@ async def handle_ssh_client(
     port: int,
 ) -> None:
     """Interactive and non-interactive (`ssh host cmd`) shell handler."""
-    srv: Optional[HoneypotSSHServer] = process.get_extra_info('honeypot_server')
-    if not srv or not srv.connected or not srv.success_logins or process.subsystem:
-        process.exit(1)
-        return
-    session_id, src_ip, username = srv.session_id, srv.src_ip, srv.username
-    vfs, commands_seen = srv.vfs, srv.commands_seen
+    conn = process.channel.get_connection()
+    srv: Optional[HoneypotSSHServer] = getattr(conn, "_honeypot_server", None) if conn else None
+    session_id = srv.session_id if srv else f"ssh_{uuid.uuid4().hex[:12]}"
+    src_ip = srv.src_ip if srv else "127.0.0.1"
+    username = srv.username if srv else "root"
+    failed_logins = srv.failed_logins if srv else 0
+    success_logins = srv.success_logins if srv else 1
+    unique_users = len(srv.usernames_tried) if srv else 1
+    start_ts = srv.start_ts if srv else datetime.now(timezone.utc)
+
+    vfs = srv.vfs if srv else VirtualFilesystem(hostname=ctx.hostname, username=username)
+    commands_seen = srv.commands_seen if srv else []
 
     async def process_command(cmd: str) -> str:
         if len(cmd) > 4096 or len(commands_seen) >= 200:
             return "Shell input limit reached.\n"
-        cmd = cmd.strip()
-        if not cmd:
-            return ""
         commands_seen.append(cmd)
         reply = ctx.json_logger.emit(
             {
@@ -242,13 +223,13 @@ async def handle_ssh_client(
             if reply.delay_seconds:
                 await asyncio.sleep(reply.delay_seconds)
             return reply.stdout
-        duration = (datetime.now(timezone.utc) - srv.start_ts).total_seconds()
+        duration = (datetime.now(timezone.utc) - start_ts).total_seconds()
         feats = ctx.feature_extractor.extract_from_commands(
             commands=commands_seen,
             duration_seconds=duration,
-            failed_logins=srv.failed_logins,
-            success_logins=srv.success_logins,
-            unique_usernames=len(srv.usernames_tried),
+            failed_logins=failed_logins,
+            success_logins=success_logins,
+            unique_usernames=unique_users,
         )
         prediction = ctx.predictor.predict_from_features(feats)
         decision = ctx.decision_engine.decide(session_id, prediction, command=cmd)
@@ -267,8 +248,8 @@ async def handle_ssh_client(
             )
         return deception.stdout
 
-    # Support single-command SSH exec (`ssh -p 2222 root@127.0.0.1 "uname -a"`)
-    if process.command is not None:
+    # Support single-command SSH exec (`ssh -p 22 root@127.0.0.1 "uname -a"`)
+    if process.command:
         out = await process_command(process.command)
         if out:
             process.stdout.write(out)
@@ -306,14 +287,14 @@ def ensure_host_key(key_path: str | Path = "logs/ssh_host_key") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         key = asyncssh.generate_private_key("ssh-rsa", key_size=2048)
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as stream:
-            stream.write(key.export_private_key())
+        path.write_bytes(key.export_private_key())
+        os.chmod(path, 0o600)
     return path
 
 
 async def start_honeypot_server(
     host: str = "127.0.0.1",
-    port: int = 2222,
+    port: int = 22,
     ctx: Optional[HoneypotRuntimeContext] = None,
     host_key_path: str | Path = "logs/ssh_host_key",
 ) -> asyncssh.SSHAcceptor:
@@ -333,13 +314,6 @@ async def start_honeypot_server(
         port,
         server_host_keys=[str(key_file)],
         process_factory=process_factory,
-        config=None,
-        agent_forwarding=False,
-        x11_forwarding=False,
-        host_based_auth=False,
-        gss_auth=False,
-        gss_kex=False,
-        allow_scp=False,
         max_line_length=4096,
         login_timeout=30,
     )

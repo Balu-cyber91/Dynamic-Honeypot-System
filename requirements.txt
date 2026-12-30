@@ -4,12 +4,11 @@ tabulate>=0.9.0
 
 # Data & Machine Learning
 pandas>=2.2.0
-# Match the scikit-learn version embedded in the tracked Joblib bundle.
-scikit-learn==1.9.1
+scikit-learn>=1.5.0
 joblib>=1.4.0
 
-# Adaptive virtual SSH endpoint
-asyncssh>=2.24.2,<3
+# Honeypot SSH Server (local sandboxed SSH honeypot daemon)
+asyncssh>=2.17.0
 
 # Dashboard & Visualization
 streamlit>=1.38.0

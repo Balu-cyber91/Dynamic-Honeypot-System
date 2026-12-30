@@ -1,0 +1,23 @@
+# Merge with docker-compose.yml using Compose 2.24.4 or newer.
+services:
+  cowrie:
+    profiles: [cowrie-only]
+  backend:
+    depends_on: !reset []
+    command: python -m backend.main --mode daemon --host 0.0.0.0 --port 2222 --logs /app/adaptive/cowrie.json
+    ports:
+      - "${HONEYPOT_BIND_IP:-127.0.0.1}:22:2222"
+    environment:
+      SSH_HOST_KEY_PATH: /app/adaptive/ssh_host_key
+    volumes: !override
+      - adaptive_runtime:/app/adaptive
+      - ./storage:/app/storage
+      - ./ml_engine/models:/app/ml_engine/models:ro
+      - ./qcowrie/models:/app/qcowrie/models
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    pids_limit: 128
+volumes:
+  adaptive_runtime:

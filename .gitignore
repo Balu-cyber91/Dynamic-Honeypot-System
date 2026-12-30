@@ -35,8 +35,3 @@ storage/*_state.json.tmp
 logs/ssh_host_key*
 honeypot/honeyfs_overlay/*
 !honeypot/honeyfs_overlay/.gitkeep
-
-# Legacy gateway secrets and local review notes
-.gateway/
-/PROJECT_REVIEW.md
-qcowrie/models/*.json.tmp

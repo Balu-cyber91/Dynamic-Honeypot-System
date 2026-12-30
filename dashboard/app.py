@@ -24,9 +24,9 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from dashboard.monitoring import RISK, page_live_monitoring, page_overview, response_history, session_precautions, table
+from dashboard.monitoring import page_live_monitoring, page_overview, table
 from ml_engine.evaluate_model import load_evaluation_report
-from reports.report_generator import INLINE_SOURCE, SOURCE_NOTE, generate_honeypot_report
+from reports.report_generator import generate_honeypot_report
 from storage.database import HoneypotDatabase
 
 DEFAULT_DB_PATH = os.getenv("DATABASE_PATH", str(PROJECT_ROOT / "storage/honeypot.db"))
@@ -50,28 +50,20 @@ PAGES = [
 
 CUSTOM_CSS = """
 <style>
-.block-container {max-width: 1440px; padding-top: 4rem;}
-[data-testid="stMetric"] {background:rgba(56,165,157,.07); border:1px solid rgba(94,150,163,.32);
-    border-top:3px solid #32ad9c; padding:.85rem 1rem; border-radius:10px;
-    font-variant-numeric:tabular-nums;}
-[data-testid="stMetricLabel"] p {font-size:.86rem; font-weight:500;}
-[data-testid="stMetricValue"] {font-size:clamp(1.4rem,2vw,1.9rem); font-weight:650;}
-[data-testid="stMain"] [data-testid="stPlotlyChart"] {border-radius:10px; overflow:hidden;}
+.block-container {max-width: 1480px; padding-top: 4rem;}
+[data-testid="stMetric"] {background:#141f2e; border:1px solid #273549;
+    padding:1rem 1.15rem; border-radius:14px; font-variant-numeric:tabular-nums;}
+[data-testid="stMetricLabel"] p {color:#adc1d4; font-size:.83rem;}
+[data-testid="stMetricValue"] {font-size:1.8rem; font-weight:600;}
 [data-testid="stSidebar"] [role="radiogroup"] {gap:.25rem;}
 [data-testid="stSidebar"] [role="radiogroup"] label {padding:.55rem; border-radius:8px;}
-[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {
-    background:rgba(50,173,156,.16); box-shadow:inset 3px 0 #32ad9c; font-weight:600;}
+[data-testid="stSidebar"] label:has(input:checked) {background:#203c42; color:#8af0da;}
 [data-testid="stMain"] h1 {font-size:clamp(1.65rem,3vw,2.2rem); letter-spacing:-.04em; padding-bottom:0;}
-[data-testid="stMain"] h3 {font-size:1.15rem; letter-spacing:-.02em; padding-bottom:.35rem;}
+[data-testid="stMain"] h3 {font-size:1.1rem; letter-spacing:-.02em;}
 </style>
 """
 
-px.defaults.labels = {
-    'src_ip': 'Source IP', 'session_id': 'Session', 'parsed_ts': 'Time (UTC)',
-    'predicted_category': 'Classification', 'risk_level': 'Risk', 'confidence': 'Confidence',
-    'qcowrie_state': 'Q-Cowrie state', 'command_text': 'Command', 'technique_id': 'Technique',
-    'raw_top_category': 'Top prediction', 'count': 'Predictions',
-}
+px.defaults.template = 'plotly_dark'
 px.defaults.color_discrete_sequence = ['#55D6BB', '#75AEFF', '#B39AFF', '#FFAB76', '#FF7585', '#F5CF69', '#84CFED', '#ED99C0', '#ACD88A', '#9EAABB']
 
 
@@ -98,7 +90,7 @@ def _fmt_float(val: object, decimals: int = 1, suffix: str = "", prefix: str = "
 
 def page_attacker_sessions(db: HoneypotDatabase) -> None:
     st.title('Attacker Sessions')
-    st.caption('Session history · Filter by source, then select a session to review evidence and precautions.')
+    st.caption('Detailed session analysis with commands, Q-learning transitions, and responses')
 
     sessions_df = load_df(
         db,
@@ -144,13 +136,6 @@ def page_attacker_sessions(db: HoneypotDatabase) -> None:
     st.subheader("Session Detail Inspector")
     selected_id = st.selectbox("Select Session", options=filtered["session_id"].tolist(), index=0 if len(filtered) > 0 else None)
     if selected_id:
-        selected = filtered.loc[filtered['session_id'] == selected_id].iloc[0].to_dict()
-        with st.container(border=True):
-            st.subheader('Recommended precautions')
-            for evidence, advice in session_precautions(selected):
-                st.markdown(f'**{evidence}**')
-                st.write(advice)
-            st.caption('Advisory only. A honeypot login does not prove access to a real host. See Live Attack Monitoring → Precautions for cross-session patterns.')
         cmds = load_df(
             db,
             """
@@ -205,13 +190,13 @@ def page_attacker_sessions(db: HoneypotDatabase) -> None:
             if resps.empty:
                 render_empty_state("No Responses", "No adaptive responses recorded.", "🛡️")
             else:
-                st.caption(SOURCE_NOTE)
-                table(response_history(resps))
+                resp_display = resps.copy()
+                table(resp_display)
 
 
 def page_attack_classification(db: HoneypotDatabase) -> None:
     st.title('Attack Classification')
-    st.caption('Prediction history · A session can have multiple predictions. Risk is a model estimate.')
+    st.caption('ML prediction analysis with confidence distributions and category breakdowns')
 
     preds_df = load_df(
         db,
@@ -223,7 +208,7 @@ def page_attack_classification(db: HoneypotDatabase) -> None:
     )
 
     if preds_df.empty:
-        render_empty_state("No Attack Classifications", "Classifications appear when the backend records predictions for SSH sessions.", "🎯")
+        render_empty_state("No Attack Classifications", "Run log ingestion or the honeypot daemon to generate ML predictions.", "🎯")
         return
 
     # Metrics row
@@ -265,7 +250,12 @@ def page_attack_classification(db: HoneypotDatabase) -> None:
             x="predicted_category",
             y="count",
             color="risk_level",
-            color_discrete_map=RISK,
+            color_discrete_map={
+                "Critical": "#ef4444",
+                "High": "#f97316",
+                "Medium": "#eab308",
+                "Low": "#22c55e",
+            },
             text="count",
         )
         fig_sun.update_traces(textposition="outside")
@@ -296,7 +286,7 @@ def page_attack_classification(db: HoneypotDatabase) -> None:
 
 def page_ml_performance(db: HoneypotDatabase) -> None:
     st.title('Machine Learning Performance')
-    st.caption('Saved Random Forest evaluation · These scores describe the held-out test set, not live traffic.')
+    st.caption('Random Forest classifier evaluation on held-out test split')
 
     metrics = load_evaluation_report(DEFAULT_METRICS_PATH)
     if not metrics:
@@ -385,7 +375,7 @@ def page_ml_performance(db: HoneypotDatabase) -> None:
 
 def page_q_learning_analysis(db: HoneypotDatabase) -> None:
     st.title('Q-Learning Analysis')
-    st.caption('Q-Cowrie · Saved Q-table and policy, followed by recorded decisions across sessions.')
+    st.caption('Q-Cowrie Q-table heatmap, policy visualization, and runtime decision log')
 
     q_path = Path(DEFAULT_Q_TABLE_PATH)
     if q_path.exists():
@@ -436,7 +426,7 @@ def page_q_learning_analysis(db: HoneypotDatabase) -> None:
     if q_df.empty:
         render_empty_state(
             "No Runtime Q-Learning Decisions",
-            "Recorded state transitions, selected actions and Q-value updates will appear here.",
+            "Process honeypot sessions to observe live state transitions, action selections, and online Q-value updates.",
             "🧠",
         )
         return
@@ -496,7 +486,7 @@ def page_q_learning_analysis(db: HoneypotDatabase) -> None:
                 color="rgba(6, 182, 212, 0.3)",
             ),
         )])
-        fig_sankey.update_layout(height=400, font=dict(size=12))
+        fig_sankey.update_layout(height=400, font=dict(color="#f1f5f9", size=11))
         st.plotly_chart(fig_sankey)
 
     # Decision Log
@@ -510,7 +500,7 @@ def page_q_learning_analysis(db: HoneypotDatabase) -> None:
 
 def page_dynamic_deception(db: HoneypotDatabase) -> None:
     st.title('Dynamic Deception Activity')
-    st.caption(SOURCE_NOTE)
+    st.caption('Live virtual shell means the engine generated an SSH reply inline. Other rows are analysis or simulation, not proof of client delivery.')
 
     resp_df = load_df(
         db,
@@ -531,24 +521,25 @@ def page_dynamic_deception(db: HoneypotDatabase) -> None:
         )
         return
 
-    resp_df = response_history(resp_df)
-    live = resp_df['Source'].eq(INLINE_SOURCE)
+    live = resp_df['description'].str.startswith('[Live virtual shell] ', na=False)
+    resp_df.insert(0, 'Source', live.map({True: 'Live virtual shell', False: 'Analysis / simulation'}))
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        st.metric("Recorded responses", len(resp_df))
+        st.metric("Decisions", len(resp_df))
     with c2:
         st.metric("Live replies generated", int(live.sum()))
     with c3:
-        st.metric("Historical / analysis", int((~live).sum()))
+        new_session = resp_df["requires_new_cowrie_session"].sum()
+        st.metric("Needs new session", int(new_session))
     with c4:
         avg_delay = resp_df["delay_seconds"].mean()
         st.metric("Avg planned delay", f"{avg_delay:.2f}s")
 
-    st.caption('Charts include all recorded plans. Delay and session flags describe intent, not observed effects.')
+    # Charts
     col1, col2 = st.columns(2)
 
     with col1:
-        st.subheader("Q-Cowrie response modes")
+        st.subheader("Q-Cowrie Response Modes Selected")
         mode_counts = resp_df["response_mode"].value_counts().reset_index()
         mode_counts.columns = ["Response Mode", "Count"]
         fig_m = px.bar(mode_counts, x="Response Mode", y="Count", color="Response Mode", text="Count")
@@ -557,7 +548,7 @@ def page_dynamic_deception(db: HoneypotDatabase) -> None:
         st.plotly_chart(fig_m)
 
     with col2:
-        st.subheader("Selected deception strategies")
+        st.subheader("Adaptive Deception Strategies Triggered")
         strat_counts = resp_df["deception_strategy"].value_counts().reset_index()
         strat_counts.columns = ["Strategy", "Count"]
         fig_s = px.bar(strat_counts, x="Count", y="Strategy", orientation="h", text="Count")
@@ -567,10 +558,7 @@ def page_dynamic_deception(db: HoneypotDatabase) -> None:
 
     # Response History
     st.subheader("Adaptive Response History")
-    new_session = int(resp_df['requires_new_cowrie_session'].sum())
-    st.caption(f'Legacy new-session flag: {new_session:,} records. This is not an AsyncSSH reconnect requirement.')
-    priority = ['Source', 'timestamp', 'src_ip', 'command_text', 'response_mode', 'deception_strategy']
-    display_df = resp_df[priority + [c for c in resp_df if c not in priority]].copy()
+    display_df = resp_df.copy()
     display_df["delay_seconds"] = display_df["delay_seconds"].apply(lambda x: _fmt_float(x, 2, suffix="s"))
     display_df["applies_to_active_session"] = display_df["applies_to_active_session"].apply(lambda x: "✅" if x else "❌")
     display_df["requires_new_cowrie_session"] = display_df["requires_new_cowrie_session"].apply(lambda x: "✅" if x else "❌")
@@ -579,7 +567,7 @@ def page_dynamic_deception(db: HoneypotDatabase) -> None:
 
 def page_attack_timeline(db: HoneypotDatabase) -> None:
     st.title('Attack Timeline')
-    st.caption('Recorded command history · UTC timeline with MITRE ATT&CK mapping')
+    st.caption('Chronological attacker activity with MITRE ATT&CK mapping')
 
     timeline_df = load_df(
         db,
@@ -595,7 +583,7 @@ def page_attack_timeline(db: HoneypotDatabase) -> None:
     if timeline_df.empty:
         render_empty_state(
             "No Attack Timeline Events",
-            "The timeline needs recorded SSH commands. Login-only sessions appear in Attacker Sessions.",
+            "Ingest Cowrie logs or run live SSH sessions to plot attack progression over time.",
             "📅",
         )
         return
@@ -647,7 +635,7 @@ def page_attack_timeline(db: HoneypotDatabase) -> None:
 
 def page_reports_and_analytics(db: HoneypotDatabase) -> None:
     st.title('Reports and Analytics')
-    st.caption('SQLite history and saved model metrics · Generate a new PDF to include the latest records.')
+    st.caption('Generate PDF security reports and view system audit events')
 
     metrics = db.get_overview_metrics()
 
@@ -658,7 +646,7 @@ def page_reports_and_analytics(db: HoneypotDatabase) -> None:
     with c2:
         st.metric("Unique Attacker IPs", f"{metrics['unique_attacker_ips']:,}")
     with c3:
-        st.metric("Recorded Commands", f"{metrics['total_commands']:,}")
+        st.metric("Executed Commands", f"{metrics['total_commands']:,}")
 
 
     # PDF Generation
@@ -714,13 +702,11 @@ def main() -> None:
 
     with st.sidebar:
         st.subheader('Q-Cowrie')
-        st.caption('SSH SECURITY CONSOLE')
-        st.markdown('**AsyncSSH** · TCP `2222`')
-        st.divider()
+        st.caption('SSH  /  SECURITY CONSOLE')
         page = st.radio('Navigation', PAGES, label_visibility='collapsed')
         st.divider()
         st.button('Refresh data')
-        st.caption('SQLite history · Refresh reloads records, not listener status.')
+        st.caption('Cowrie logs · SQLite analytics')
 
     try:
         db = HoneypotDatabase(db_path=DEFAULT_DB_PATH, schema_path=PROJECT_ROOT / 'storage/schema.sql')
